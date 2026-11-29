@@ -143,6 +143,15 @@ def current_user(orbit_token: str | None = Cookie(default=None)) -> str:
     return username
 
 
+# Optional router registration leaves disabled OpenAPI and existing endpoints intact.
+from orbit.client_grouping.config import client_grouping
+if client_grouping.enabled:
+    from orbit.client_grouping.api import make_router
+    app.include_router(make_router(current_user))
+
+
+
+
 # ---------------------------------------------------------------------------
 # Auth endpoints
 # ---------------------------------------------------------------------------

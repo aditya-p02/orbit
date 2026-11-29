@@ -90,6 +90,9 @@ class NodeReaderThread(threading.Thread):
                     )
                 )
                 self.frames_read += 1
+                if hasattr(self.sink, "client_observer"):
+                    from orbit.client_grouping.runtime import deliver
+                    deliver(self.sink, IngestedFrame(envelope, recv_ts, self.source.node_id))
         except Exception:
             logger.exception("reader thread for node %s crashed", self.source.node_id)
 
@@ -125,6 +128,10 @@ class NodeReaderThread(threading.Thread):
 def start_readers(sources: list[FrameSource], sink: IngestionQueue) -> list[NodeReaderThread]:
     """Convenience: spin up one reader thread per given FrameSource, all
     feeding the same shared queue."""
+    from orbit.client_grouping.config import client_grouping
+    if client_grouping.enabled:
+        from orbit.client_grouping.runtime import subscribe
+        subscribe(sink)
     threads = []
     for src in sources:
         t = NodeReaderThread(src, sink)

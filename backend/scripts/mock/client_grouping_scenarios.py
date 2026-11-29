@@ -30,7 +30,7 @@ def scenario(name="rotating"):
         for phone, profile in enumerate(profiles):
             addr = f"02:11:22:{phone:02X}:00:{i:02X}"
             for j in range(3):
-                row = probe(addr, 100 + i * 3 + j * .1, i * 3 + j,
+                row = probe(addr, 100 + i * 3 + j * .6, i * 100 + j,
                             profile, truncated=name == "truncated")
                 row["true_device"] = f"phone-{phone}"
                 frames.append(row)

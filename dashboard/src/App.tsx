@@ -5,9 +5,10 @@ import Devices from './components/Devices';
 import Alerts from './components/Alerts';
 import Nodes from './components/Nodes';
 import Proximity from './components/Proximity';
+import Clients from './components/Clients';
 import Timeline from './components/Timeline';
 
-type Tab = 'overview' | 'devices' | 'alerts' | 'nodes' | 'proximity' | 'timeline';
+type Tab = 'overview' | 'devices' | 'alerts' | 'nodes' | 'proximity' | 'timeline' | 'clients';
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
@@ -122,6 +123,19 @@ const API_BASE = '';
 export default function App() {
   const [user, setUser] = useState<string | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [clientGroupingEnabled, setClientGroupingEnabled] = useState(false);
+  useEffect(() => {
+    if (!user) { setClientGroupingEnabled(false); return; }
+    let active = true;
+    fetch('/api/client-groups/status', { credentials: 'include' })
+      .then(async response => {
+        const status = response.ok ? await response.json() : null;
+        if (active) setClientGroupingEnabled(status?.enabled === true);
+      })
+      .catch(() => { if (active) setClientGroupingEnabled(false); });
+    return () => { active = false; };
+  }, [user]);
+  const visibleTabs = clientGroupingEnabled ? [...tabs, { id: 'clients' as Tab, label: 'Clients' }] : tabs;
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -221,7 +235,7 @@ export default function App() {
               className="absolute inset-y-0 rounded-xl bg-secondary transition-all duration-200 ease-out pointer-events-none"
               style={{ left: indicatorStyle.left, width: indicatorStyle.width }}
             />
-            {tabs.map(tab => (
+            {visibleTabs.map(tab => (
               <button
                 key={tab.id}
                 data-tab={tab.id}
@@ -290,7 +304,7 @@ export default function App() {
 
         {/* Mobile tabs */}
         <div className="md:hidden flex overflow-x-auto border-t border-border/60 px-4 py-2 gap-1">
-          {tabs.map(tab => (
+          {visibleTabs.map(tab => (
             <button
               key={tab.id}
               onClick={() => navigate(tab.id)}
@@ -319,6 +333,7 @@ export default function App() {
             <Alerts selectedDevice={selectedDevice} onClearDeviceFilter={() => setSelectedDevice(null)} />
           )}
           {activeTab === 'nodes' && <Nodes />}
+          {activeTab === 'clients' && clientGroupingEnabled && <Clients />}
           {activeTab === 'proximity' && (
             <Proximity selectedDevice={selectedDevice} onSelectDevice={setSelectedDevice} />
           )}
