@@ -5,13 +5,15 @@ from orbit.ingestion.serial_reader import IngestedFrame
 from scripts.mock.client_grouping_scenarios import scenario
 
 
-def replay(frames):
+def replay(frames, observer=None):
     engine = DetectionEngine()
     alerts = []
     engine.on_alert = lambda dev, hits, frame, narration: alerts.append({
         "address": dev.bssid, "score": dev.score,
         "evidence": [(h.rule, h.points) for h in hits]})
     for row in frames:
+        if observer is not None:
+            observer(row, row["timestamp"], row["node"])
         engine._process(IngestedFrame(row, row["timestamp"], row["node"]))
     return {"clients": sum(d.device_type == "Client" for d in engine.registry.all_devices()),
             "alerts": alerts, "karma_sources": len(engine.karma._records),
