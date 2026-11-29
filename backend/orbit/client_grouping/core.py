@@ -34,6 +34,7 @@ class Burst:
     ssids: set = field(default_factory=set)
     seen: dict = field(default_factory=dict)
     count: int = 0
+    pattern_changed: bool = False
 
     def public(self):
         return {"address": self.address, "first_ts": self.first, "last_ts": self.last,
@@ -84,6 +85,10 @@ class Grouper:
             b = Burst(addr, timestamp, timestamp, fp, seq, seq, bool(int(addr[:2], 16) & 2))
             self.bursts.append(b)
         if fp.fine_hash != b.fingerprint.fine_hash or not fp.complete:
+            if fp.fine_hash != b.fingerprint.fine_hash:
+                if not b.pattern_changed:
+                    self.counters["changing_pattern_bursts"] += 1
+                b.pattern_changed = True
             # A burst with inconsistent/partial capabilities cannot support an edge.
             b.fingerprint = type(fp)(fp.coarse_hash, fp.fine_hash, fp.fields, False)
         if timestamp >= b.last:
@@ -151,12 +156,28 @@ class Grouper:
 
         # Compare ended bursts only: active bursts may still reveal concurrency.
         ended = [b for b in self.bursts if self.now - b.last > self.settings.burst_gap]
+        reasons = {a: set() for a in addresses}
+        for b in self.bursts:
+            if not b.randomized:
+                reasons[b.address].add("stable_address")
+            if b.pattern_changed:
+                reasons[b.address].add("changing_pattern")
+            elif not b.fingerprint.complete:
+                reasons[b.address].add("incomplete_capture")
+        if not ended:
+            for a in addresses:
+                reasons[a].add("still_observing")
         candidates = {}
         for a in ended:
             for b in ended:
                 if (a.first, a.address) >= (b.first, b.address):
                     continue
                 edge = self.evidence(a, b)
+                if a.address != b.address and a.randomized and b.randomized and a.fingerprint.complete and b.fingerprint.complete and a.fingerprint.fine_hash == b.fingerprint.fine_hash:
+                    why = "outside_time_window" if edge is None else "not_enough_support" if edge["points"] < self.settings.min_score else None
+                    if why:
+                        reasons[a.address].add(why)
+                        reasons[b.address].add(why)
                 if edge and edge["points"] >= self.settings.min_score:
                     key = (a.address, b.address)
                     if key not in candidates or candidates[key]["points"] < edge["points"]:
@@ -168,12 +189,20 @@ class Grouper:
 
         edges = []
         for key, edge in sorted(candidates.items(), key=lambda item: (-item[1]["points"], item[0])):
-            if key in self.removed or not best(key, 0) or not best(key, 1):
+            if key in self.removed:
+                for a in key:
+                    reasons[a].add("operator_removed_link")
+                continue
+            if not best(key, 0) or not best(key, 1):
+                for a in key:
+                    reasons[a].add("ambiguous_match")
                 continue
             ra, rb = root(key[0]), root(key[1])
             left = [b for b in self.bursts if root(b.address) == ra]
             right = [b for b in self.bursts if root(b.address) == rb]
             if any(a.address != b.address and self.concurrent(a, b) for a in left for b in right):
+                for a in key:
+                    reasons[a].add("overlapping_activity")
                 if key not in self.contradictions:
                     log.warning("Rejected concurrent client component merge: %s -> %s", *key)
                     self.contradictions.add(key)
@@ -190,6 +219,9 @@ class Grouper:
             group = {"id": digest(members)[:16], "label": label, "addresses": members,
                      "edges": component_edges, "evidence": [s for e in component_edges for s in e["evidence"]],
                      "observations": [b.public() for b in self.bursts if b.address in members]}
+            group["reasons"] = sorted(set().union(*(reasons[a] for a in members))) if not component_edges else []
+            if not component_edges and not group["reasons"]:
+                group["reasons"] = ["no_matching_pattern"]
             if len(members) > 1:
                 groups.append(group)
             else:

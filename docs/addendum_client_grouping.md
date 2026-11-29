@@ -1,5 +1,29 @@
 # Addendum: optional client address grouping
 
+## Reading the Clients page in plain language
+
+- **Wi-Fi addresses seen** counts radio addresses, not phones. One phone may use many.
+- **Suggested groups** are addresses with enough matching clues to suggest one device.
+  They are not confirmed identities. Expand a group to read its clues or separate a link.
+- **Not linked yet** contains addresses ORBIT cannot safely join. This section starts
+  collapsed, with compact address rows rather than a page of large identical cards.
+- Each address explains what is missing: changed radio settings, unclear capture,
+  insufficient signal/packet-number support, timing, or several equally good matches.
+  These explanations do not relax any acceptance requirement.
+- **Radio pattern 1**, **Radio pattern 2**, etc. are readable labels for Wi-Fi feature
+  combinations. Similar models can share them. One phone can also change its pattern.
+  Numbers are display labels, not stable identities; raw hashes are in technical details.
+- **Rough device estimate** is conditional on a stable pattern and one address at a time.
+  It is not a verified count of phones or people.
+- **Searched for** is a requested network name, not the phone's name. Often the device
+  asks for available networks without specifying a name; that is normal.
+- Phone hotspots such as `ORBIT_SECURE` belong on **Devices**. The grouping page only
+  examines client Wi-Fi search messages and cannot automatically name your phone.
+
+Burst-level pattern changes now have their own explanation and session counter.
+The existing incomplete-frame counter continues to describe individual frame parsing;
+a fully parsed frame can still disagree with another frame in the same burst.
+
 ## Purpose and frozen scope
 
 This opt-in sidecar reduces clutter in a **new Clients tab** and provides analytical
