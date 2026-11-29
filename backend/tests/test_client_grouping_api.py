@@ -73,3 +73,8 @@ def test_evaluation_metrics_and_csv(tmp_path):
         writer.writeheader()
         writer.writerows(rows)
     assert evaluate(read(path)) == evaluate(rows)
+    result = subprocess.run([sys.executable, "-m", "orbit.client_grouping.evaluate", str(path)],
+                            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+                            text=True, capture_output=True, check=True, timeout=20)
+    import json
+    assert json.loads(result.stdout)["range_contains_truth"]

@@ -84,7 +84,10 @@ def get_runtime():
 
 def subscribe(sink):
     if client_grouping.enabled:
-        sink.client_observer = get_runtime().submit
+        try:
+            sink.client_observer = get_runtime().submit
+        except Exception:
+            log.exception("Client grouping startup failed; ingestion continues without subscriber")
 
 
 def deliver(sink, item):

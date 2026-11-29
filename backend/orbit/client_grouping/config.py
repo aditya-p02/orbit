@@ -21,6 +21,8 @@ class Settings:
 
 
 def load():
+    if os.getenv("ORBIT_CLIENT_GROUPING_ENABLED", "false").lower() != "true":
+        return Settings()
     values = {}
     for name, default in Settings().__dict__.items():
         value = os.getenv(f"ORBIT_CLIENT_GROUPING_{name.upper()}")

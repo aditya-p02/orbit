@@ -56,7 +56,8 @@ class Grouper:
 
     def evict(self, now):
         self.now = max(self.now, now)
-        self.bursts = [b for b in self.bursts if b.last >= self.now - self.settings.ttl]
+        # Expire whole bursts by their oldest observation; no retained sample exceeds TTL.
+        self.bursts = [b for b in self.bursts if b.first >= self.now - self.settings.ttl]
         addresses = {b.address for b in self.bursts}
         self.removed = {p for p in self.removed if set(p) <= addresses}
         self.contradictions = {p for p in self.contradictions if set(p) <= addresses}

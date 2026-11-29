@@ -180,3 +180,24 @@ def test_modulo_sequence_window_and_timing_boundary():
     assert not process([a, dict(b, timestamp=131)])[1]["groups"]
     _, s = process(scenario("identical"))
     assert s["classes"][0]["description"].startswith("2+")
+
+
+def test_active_burst_cannot_retain_samples_past_ttl():
+    g = Grouper(Settings(ttl=5, burst_gap=10))
+    row = probe("02:11:22:00:00:01", 100, 1)
+    g.observe(row, 100, "A")
+    g.observe(dict(row, seq=2), 104, "A")
+    g.evict(106)
+    assert not g.bursts
+
+
+def test_startup_failure_does_not_break_subscription_caller(monkeypatch):
+    from orbit.client_grouping import runtime
+    from orbit.ingestion.serial_reader import IngestionQueue
+    monkeypatch.setattr(runtime, "client_grouping", Settings(enabled=True))
+    def fail():
+        raise ValueError("invalid labels file")
+    monkeypatch.setattr(runtime, "get_runtime", fail)
+    sink = IngestionQueue()
+    runtime.subscribe(sink)
+    assert not hasattr(sink, "client_observer")

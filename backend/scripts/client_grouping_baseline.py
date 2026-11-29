@@ -10,7 +10,7 @@ def replay(frames, observer=None):
     alerts = []
     engine.on_alert = lambda dev, hits, frame, narration: alerts.append({
         "address": dev.bssid, "score": dev.score,
-        "evidence": [(h.rule, h.points) for h in hits]})
+        "evidence": [(h.rule, h.points, h.detail) for h in hits], "narration": narration})
     for row in frames:
         if observer is not None:
             observer(row, row["timestamp"], row["node"])
