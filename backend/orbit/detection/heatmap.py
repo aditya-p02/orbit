@@ -14,8 +14,8 @@ How it works:
   3. Dashboard: renders the estimated zone as a semi-transparent circle on
      the floor plan canvas.
 
-For midsem / before calibration: the API returns a mock location based on
-RSSI magnitude so the dashboard heatmap has something to show.
+Without calibration or a fresh reading from both nodes, no location is
+returned. The dashboard must never present a decorative position as measured.
 """
 
 from __future__ import annotations
@@ -44,11 +44,11 @@ class LocationEstimate:
     x: float        # normalised
     y: float        # normalised
     confidence: float   # 0.0 – 1.0
-    method: str     # "knn" or "mock"
+    method: str     # "knn"
 
 
-def _ensure_calibration_table() -> None:
-    conn = get_conn()
+def _ensure_calibration_table(conn: sqlite3.Connection | None = None) -> None:
+    conn = conn or get_conn()
     conn.execute("""
         CREATE TABLE IF NOT EXISTS calibration_grid (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,7 +64,7 @@ def _ensure_calibration_table() -> None:
 
 
 def load_grid(conn: sqlite3.Connection) -> list[GridPoint]:
-    _ensure_calibration_table()
+    _ensure_calibration_table(conn)
     rows = conn.execute(
         "SELECT x, y, rssi_a, rssi_b FROM calibration_grid"
     ).fetchall()
@@ -77,7 +77,7 @@ def add_calibration_point(
     rssi_a: int, rssi_b: int,
     label: str | None = None,
 ) -> None:
-    _ensure_calibration_table()
+    _ensure_calibration_table(conn)
     conn.execute(
         "INSERT INTO calibration_grid (x, y, rssi_a, rssi_b, label, added_at) VALUES (?, ?, ?, ?, ?, ?)",
         (x, y, rssi_a, rssi_b, label, time.time()),
@@ -85,12 +85,17 @@ def add_calibration_point(
     conn.commit()
 
 
-def knn_estimate(rssi_a: int, rssi_b: int, grid: list[GridPoint]) -> LocationEstimate:
+def knn_estimate(rssi_a: int, rssi_b: int, grid: list[GridPoint]) -> LocationEstimate | None:
     """
     Find K nearest calibration points to (rssi_a, rssi_b) and return centroid.
     """
     if not grid:
-        return _mock_estimate(rssi_a, rssi_b)
+        raise ValueError("location calibration grid is empty")
+
+    # Unseen signal strengths cannot be placed using this calibration.
+    if not (min(p.rssi_a for p in grid) <= rssi_a <= max(p.rssi_a for p in grid)
+            and min(p.rssi_b for p in grid) <= rssi_b <= max(p.rssi_b for p in grid)):
+        return None
 
     # Euclidean distance in RSSI space
     distances = [
@@ -119,23 +124,6 @@ def knn_estimate(rssi_a: int, rssi_b: int, grid: list[GridPoint]) -> LocationEst
     return LocationEstimate(x=x, y=y, confidence=confidence, method="knn")
 
 
-def _mock_estimate(rssi_a: int, rssi_b: int) -> LocationEstimate:
-    """
-    Fallback when no calibration data exists. Estimates location based purely
-    on which node has the stronger signal: stronger at A → near corner A (0,0),
-    stronger at B → near corner B (1,1).
-    """
-    total_range = abs(rssi_a) + abs(rssi_b)
-    if total_range == 0:
-        x = y = 0.5
-    else:
-        # rssi_a is negative; less negative = stronger
-        weight_b = (abs(rssi_a)) / total_range   # high abs(rssi_a) = weak at A = near B
-        x = 0.2 + weight_b * 0.6
-        y = 0.2 + weight_b * 0.6
-    return LocationEstimate(x=x, y=y, confidence=0.3, method="mock")
-
-
 class LocationTracker:
     """
     Maintains smoothed location estimates per device BSSID using EMA.
@@ -145,20 +133,55 @@ class LocationTracker:
         self._estimates: dict[str, LocationEstimate] = {}
         self._rssi_a: dict[str, int] = {}
         self._rssi_b: dict[str, int] = {}
+        self._updated_a: dict[str, float] = {}
+        self._updated_b: dict[str, float] = {}
 
-    def update_rssi(self, bssid: str, node_id: str, rssi: int) -> None:
+    @staticmethod
+    def _norm(bssid: str) -> str:
+        return bssid.upper().replace(":", "").replace("-", "")
+
+    def update_rssi(self, bssid: str, node_id: str, rssi: int, ts: float | None = None) -> None:
+        bssid = self._norm(bssid)
+        ts = ts if ts is not None else time.time()
         if node_id == "A":
             self._rssi_a[bssid] = rssi
-        else:
+            self._updated_a[bssid] = ts
+        elif node_id == "B":
             self._rssi_b[bssid] = rssi
+            self._updated_b[bssid] = ts
+
+    def ready_bssids(
+        self,
+        now: float | None = None,
+        max_age_s: float = 30.0,
+        max_skew_s: float = 20.0,
+    ) -> list[str]:
+        now = now if now is not None else time.time()
+        ready = []
+        for bssid in self._rssi_a.keys() & self._rssi_b.keys():
+            ta = self._updated_a[bssid]
+            tb = self._updated_b[bssid]
+            if now - ta <= max_age_s and now - tb <= max_age_s and abs(ta - tb) <= max_skew_s:
+                ready.append(bssid)
+        return ready
+
+    def readings(self, bssid: str) -> tuple[int | None, int | None]:
+        bssid = self._norm(bssid)
+        return self._rssi_a.get(bssid), self._rssi_b.get(bssid)
 
     def estimate(self, bssid: str, grid: list[GridPoint]) -> LocationEstimate | None:
+        bssid = self._norm(bssid)
+        if not grid:
+            return None
         ra = self._rssi_a.get(bssid)
         rb = self._rssi_b.get(bssid)
         if ra is None or rb is None:
             return None   # need both nodes
 
         new_est = knn_estimate(ra, rb, grid)
+        if new_est is None:
+            self._estimates.pop(bssid, None)
+            return None
         prev = self._estimates.get(bssid)
 
         if prev is None:

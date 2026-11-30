@@ -2,48 +2,50 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
+const apiTarget = process.env.ORBIT_API_TARGET ?? 'http://localhost:8000'
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
       '/login': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/logout': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/auth': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/devices': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/alerts': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/whitelist': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/health': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/observations': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/heatmap': {
-        target: 'http://localhost:8001',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:8001',
+        target: apiTarget.replace(/^http/, 'ws'),
         ws: true,
       },
     },

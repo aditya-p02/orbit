@@ -43,6 +43,9 @@ class SerialFrameSource(FrameSource):
         import serial  # local import: don't require pyserial if unused (mock-only dev)
 
         self._ser = serial.Serial(self.port, self.baud, timeout=1)
+        # Opening an already-streaming ESP32 can begin halfway through a JSON
+        # record. Discard that first fragment and start at the next line boundary.
+        self._ser.readline()
         while True:
             raw = self._ser.readline()
             if not raw:

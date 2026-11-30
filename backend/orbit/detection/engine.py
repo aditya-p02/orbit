@@ -171,6 +171,7 @@ class DetectionEngine:
                 )
                 c_dev.last_seen = ts
                 c_dev.rssi = frame.rssi
+                self.heatmap.update_rssi(client_mac, frame.node_id, frame.rssi, ts)
 
         # --- EAPOL frames: handshake detection (Stage 2) ---
         if frame.is_eapol:
@@ -195,6 +196,7 @@ class DetectionEngine:
             dev.last_seen = ts
             dev.rssi = frame.rssi
             dev.channel = frame.ds_channel or frame.channel_reported
+            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
             self.baseline.update(
                 bssid=frame.addr3,
                 ssid=frame.ssid,
@@ -221,15 +223,16 @@ class DetectionEngine:
             karma_hits = self.karma.observe(frame, ts)
             dev = self.registry.get_or_create(
                 bssid=frame.addr3,
-                ssid="KarmaNet",
+                ssid=frame.ssid,
                 device_type="AP",
                 channel=frame.channel_reported,
                 rssi=frame.rssi,
             )
             dev.last_seen = ts
             dev.rssi = frame.rssi
+            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
             if karma_hits:
-                self._apply_hits(frame.addr3, "KarmaNet", frame, karma_hits, ts)
+                self._apply_hits(frame.addr3, frame.ssid, frame, karma_hits, ts)
             return
 
         # --- only score beacon / probe-response frames for evil-twin rules ---
@@ -251,6 +254,7 @@ class DetectionEngine:
         dev.last_seen = ts
         dev.rssi = frame.rssi
         dev.channel = frame.ds_channel or frame.channel_reported
+        self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
 
         hits: list[EvidenceHit] = []
         already_fired = {rule for rule, _ in dev.evidence}
@@ -266,8 +270,6 @@ class DetectionEngine:
                 hits.append(hit)
 
         if hits:
-            # update heatmap RSSI for this device
-            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi)
             self._apply_hits(frame.addr3, frame.ssid, frame, hits, ts)
 
     # ------------------------------------------------------------------

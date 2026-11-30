@@ -1,6 +1,6 @@
 const API_BASE = '';
 
-async function fetchWithAuth(url: string, options: RequestInit = {}) {
+export async function fetchWithAuth(url: string, options: RequestInit = {}) {
   const res = await fetch(`${API_BASE}${url}`, {
     ...options,
     credentials: 'include',
@@ -9,6 +9,8 @@ async function fetchWithAuth(url: string, options: RequestInit = {}) {
       ...options.headers,
     },
   });
+
+  if (res.status === 401) window.dispatchEvent(new Event('orbit:unauthorized'));
   
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Request failed' }));
@@ -35,7 +37,8 @@ export const api = {
     fetch(`${API_BASE}/auth/me`, { credentials: 'include' }).then(r => r.json()),
 
   // Devices
-  getDevices: () => fetchWithAuth('/devices'),
+  getDevices: (activeWithinSeconds = 300) =>
+    fetchWithAuth(`/devices?active_within_s=${activeWithinSeconds}`),
   getDevice: (bssid: string) => fetchWithAuth(`/devices/${bssid}`),
 
   // Alerts
@@ -65,10 +68,12 @@ export interface Device {
   state: string;
   score: number;
   lastSeen: string;
+  last_seen?: number;
   channel: number;
   rssi: number;
   device_type?: string;
   deviceType?: string;
+  isRandomized?: boolean;
   evidence: Array<{ rule?: string; label?: string; points?: number; score?: number; detail?: string }>;
   aiNarration: string;
 }
@@ -119,4 +124,30 @@ export interface ProximityDevice {
   y: number;
   rssiA: number;
   rssiB: number;
+}
+
+export interface HeatmapEstimate {
+  bssid: string;
+  x: number;
+  y: number;
+  confidence: number;
+  method: 'knn';
+  rssi_a: number;
+  rssi_b: number;
+}
+
+export interface HeatmapResponse {
+  estimates: HeatmapEstimate[];
+  calibrated: boolean;
+  grid_points: number;
+  readings?: HeatmapReading[];
+}
+
+export interface HeatmapReading {
+  bssid: string;
+  rssi_a: number | null;
+  rssi_b: number | null;
+  age_a_s: number | null;
+  age_b_s: number | null;
+  position_status: 'estimated' | 'outside_calibration' | 'waiting_for_nodes' | 'not_calibrated' | 'uncalibrated_device';
 }

@@ -29,7 +29,7 @@ from typing import Any
 
 from fastapi import (
     Cookie, Depends, FastAPI, Form, HTTPException,
-    Request, Response, WebSocket, WebSocketDisconnect,
+    Query, Request, Response, WebSocket, WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -37,6 +37,7 @@ from fastapi.responses import JSONResponse
 from orbit.api.auth import check_credentials, make_token, verify_token
 from orbit.storage.db import get_conn, init_db
 import orbit.storage.queries as q
+from orbit.config.settings import DEVICE_ACTIVE_WINDOW_S
 
 # ---------------------------------------------------------------------------
 # Shared pipeline state (injected by run_pipeline when running full stack)
@@ -149,7 +150,9 @@ if client_grouping.enabled:
     from orbit.client_grouping.api import make_router
     app.include_router(make_router(current_user))
 
-
+from orbit.api.calibration import CALIBRATION_ENABLED, LOCATION_TARGET, make_calibration_router
+if CALIBRATION_ENABLED:
+    app.include_router(make_calibration_router(current_user))
 
 
 # ---------------------------------------------------------------------------
@@ -189,9 +192,12 @@ async def auth_me(user: str = Depends(current_user)) -> dict:
 # ---------------------------------------------------------------------------
 
 @app.get("/devices")
-async def get_devices(_user: str = Depends(current_user)) -> list[dict]:
+async def get_devices(
+    active_within_s: int = Query(DEVICE_ACTIVE_WINDOW_S, ge=1, le=86400),
+    _user: str = Depends(current_user),
+) -> list[dict]:
     conn = get_conn()
-    return q.get_all_devices(conn)
+    return q.get_all_devices(conn, active_within_s=active_within_s)
 
 
 # ---------------------------------------------------------------------------
@@ -323,24 +329,51 @@ async def get_heatmap(request: Request, _user: str = Depends(current_user)) -> d
     engine = getattr(pipeline, "engine", None)
 
     if engine is None:
-        return {"estimates": [], "calibrated": False}
+        return {"estimates": [], "calibrated": False, "grid_points": 0, "readings": []}
 
     from orbit.storage.db import get_conn as _gc
     from orbit.detection.heatmap import load_grid
     conn = _gc()
     grid = load_grid(conn)
 
+    calibrated = len(grid) >= 3
     estimates = []
-    for bssid, est in engine.heatmap.all_estimates().items():
-        estimates.append({
-            "bssid": bssid,
-            "x": round(est.x, 3),
-            "y": round(est.y, 3),
-            "confidence": round(est.confidence, 2),
-            "method": est.method,
-        })
+    readings = []
+    tracker = engine.heatmap
+    now = time.time()
+    ready = set(tracker.ready_bssids(now, max_age_s=5, max_skew_s=5))
+    for bssid in sorted(tracker._rssi_a.keys() | tracker._rssi_b.keys()):
+        ta, tb = tracker._updated_a.get(bssid), tracker._updated_b.get(bssid)
+        if now - max(ta or 0, tb or 0) > DEVICE_ACTIVE_WINDOW_S:
+            continue
+        rssi_a, rssi_b = tracker.readings(bssid)
+        row = {"bssid": bssid, "rssi_a": rssi_a, "rssi_b": rssi_b,
+               "age_a_s": round(now - ta, 1) if ta is not None else None,
+               "age_b_s": round(now - tb, 1) if tb is not None else None}
+        readings.append(row)
+        if not calibrated:
+            row["position_status"] = "not_calibrated"
+        elif LOCATION_TARGET and bssid != LOCATION_TARGET:
+            row["position_status"] = "uncalibrated_device"
+        elif bssid not in ready:
+            row["position_status"] = "waiting_for_nodes"
+        else:
+            est = tracker.estimate(bssid, grid)
+            if est is None:
+                row["position_status"] = "outside_calibration"
+                continue
+            row["position_status"] = "estimated"
+            estimates.append({
+                "bssid": bssid,
+                "x": round(est.x, 3),
+                "y": round(est.y, 3),
+                "confidence": round(est.confidence, 2),
+                "method": est.method,
+                "rssi_a": rssi_a,
+                "rssi_b": rssi_b,
+            })
 
-    return {"estimates": estimates, "calibrated": len(grid) > 0, "grid_points": len(grid)}
+    return {"estimates": estimates, "calibrated": calibrated, "grid_points": len(grid), "readings": readings}
 
 
 # ---------------------------------------------------------------------------

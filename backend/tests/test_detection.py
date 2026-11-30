@@ -23,6 +23,7 @@ from orbit.detection.evidence import (
 )
 from orbit.detection.anomaly import check_rssi_anomaly_zscore
 from orbit.detection.engine import DetectionEngine
+from orbit.detection.heatmap import GridPoint, LocationTracker
 from orbit.parsing.frame_parser import parse_frame
 
 from scripts.mock.frame_builders import build_beacon_or_probe_resp as build_beacon, build_rsn_ie, build_deauth
@@ -124,6 +125,51 @@ class TestStateMachine:
         dev = reg.get_or_create(bssid=EVIL_BSSID, ssid=TRUSTED_SSID)
         assert dev.state == TrustState.UNKNOWN
 
+    def test_ap_is_not_reclassified_by_client_frame(self):
+        reg = DeviceRegistry()
+        reg.get_or_create(bssid=TRUSTED_BSSID, ssid=TRUSTED_SSID, device_type="AP")
+        dev = reg.get_or_create(bssid=TRUSTED_BSSID, ssid="Client Station", device_type="Client")
+        assert dev.device_type == "AP"
+
+    def test_client_can_be_promoted_when_beacon_identifies_ap(self):
+        reg = DeviceRegistry()
+        reg.get_or_create(bssid=TRUSTED_BSSID, ssid="Client Station", device_type="Client")
+        dev = reg.get_or_create(bssid=TRUSTED_BSSID, ssid=TRUSTED_SSID, device_type="AP")
+        assert dev.device_type == "AP"
+        assert dev.ssid == TRUSTED_SSID
+
+
+class TestLocationTracker:
+    def test_requires_fresh_readings_from_both_nodes(self):
+        tracker = LocationTracker()
+        tracker.update_rssi(EVIL_BSSID, "A", -55, ts=NOW)
+        assert tracker.ready_bssids(now=NOW) == []
+        tracker.update_rssi(EVIL_BSSID, "B", -65, ts=NOW + 1)
+        assert tracker.ready_bssids(now=NOW + 2) == [EVIL_BSSID.replace(":", "")]
+        assert tracker.ready_bssids(now=NOW + 60) == []
+
+    def test_no_estimate_without_calibration(self):
+        tracker = LocationTracker()
+        tracker.update_rssi(EVIL_BSSID, "A", -55, ts=NOW)
+        tracker.update_rssi(EVIL_BSSID, "B", -65, ts=NOW)
+        assert tracker.estimate(EVIL_BSSID, []) is None
+
+    def test_knn_estimate_with_calibration(self):
+        tracker = LocationTracker()
+        tracker.update_rssi(EVIL_BSSID, "A", -50, ts=NOW)
+        tracker.update_rssi(EVIL_BSSID, "B", -70, ts=NOW)
+        grid = [
+            GridPoint(0.1, 0.1, -50, -70),
+            GridPoint(0.5, 0.5, -60, -60),
+            GridPoint(0.9, 0.9, -70, -50),
+        ]
+        estimate = tracker.estimate(EVIL_BSSID, grid)
+        assert estimate is not None
+        assert estimate.method == "knn"
+        assert estimate.x < 0.2 and estimate.y < 0.2
+
+
+class TestStateMachineTransitions:
     def test_transitions_watching_at_20(self):
         reg = DeviceRegistry()
         dev = reg.get_or_create(bssid=EVIL_BSSID, ssid=TRUSTED_SSID)

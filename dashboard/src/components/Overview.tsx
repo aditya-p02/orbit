@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../lib/api';
-import { devices, alerts, nodes } from '../data/mockData';
 
 interface MetricCardProps {
   label: string;
@@ -113,7 +112,7 @@ function OrbitVisualization({ devicesList }: { devicesList: any[] }) {
 
   const angles = [120, 240, 45, 300, 180, 0, 150, 330];
   const radius = 105;
-  const list = Array.isArray(devicesList) && devicesList.length > 0 ? devicesList : devices;
+  const list = Array.isArray(devicesList) ? devicesList : [];
   const devicePositions = list.slice(0, 8).map((d, i) => {
     const angle = (angles[i % angles.length] * Math.PI) / 180;
     const r = radius + (i % 2 === 0 ? -12 : 12);
@@ -241,9 +240,10 @@ function OrbitVisualization({ devicesList }: { devicesList: any[] }) {
 }
 
 export default function Overview() {
-  const [liveDevices, setLiveDevices] = useState<any[]>(devices);
-  const [liveAlerts, setLiveAlerts] = useState<any[]>(alerts);
-  const [fps, setFps] = useState(16.5);
+  const [liveDevices, setLiveDevices] = useState<any[]>([]);
+  const [liveAlerts, setLiveAlerts] = useState<any[]>([]);
+  const [liveNodes, setLiveNodes] = useState<any[]>([]);
+  const [fps, setFps] = useState(0);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -254,7 +254,7 @@ export default function Overview() {
           api.getHealth().catch(() => null),
         ]);
 
-        if (Array.isArray(devData) && devData.length > 0) {
+        if (Array.isArray(devData)) {
           const seen = new Set<string>();
           const unique: any[] = [];
           for (const d of devData) {
@@ -277,14 +277,22 @@ export default function Overview() {
         }
 
         if (healthData && healthData.nodes) {
-          const rates = Object.values(healthData.nodes).map((n: any) => n.fps || n.frames_per_sec || 0);
+          const mappedNodes = Object.entries(healthData.nodes).map(([id, n]: [string, any]) => ({
+            id,
+            name: `Node ${id}`,
+            status: String(n.status || 'OFFLINE').toUpperCase(),
+            framesReceived: Number(n.frames || 0),
+            framesPerSec: Number(n.fps || 0),
+            queueDepth: Number(n.queue_depth || 0),
+            sparkline: [Number(n.fps || 0)],
+          }));
+          setLiveNodes(mappedNodes);
+          const rates = mappedNodes.map(n => n.framesPerSec);
           if (rates.length > 0) {
             setFps(rates.reduce((a: number, b: number) => a + b, 0) / rates.length);
           }
         }
-      } catch {
-        // use fallback mock data
-      }
+      } catch { /* Individual requests are handled as unavailable above. */ }
     };
 
     fetchData();
@@ -295,12 +303,13 @@ export default function Overview() {
   const flaggedCount = liveDevices.filter(d => (d.state || '').toUpperCase() === 'FLAGGED').length;
   const activeAlerts = liveAlerts.filter(a => !a.resolved).length;
   const totalDevices = liveDevices.length;
+  const liveNodeCount = liveNodes.filter(n => n.status === 'LIVE').length;
 
   // Enrich top device with alert evidence & narration if available
   const rawTop = liveDevices.find(d => (d.state || '').toUpperCase() === 'FLAGGED') 
     || liveDevices.find(d => (d.state || '').toUpperCase() === 'SUSPICIOUS')
-    || liveDevices[0] 
-    || devices[0];
+    || liveDevices[0]
+    || { id: 'none', bssid: '', ssid: 'No active threat', state: 'UNKNOWN', score: 0, evidence: [], aiNarration: '' };
 
   const matchingAlert = liveAlerts.find(a => 
     (a.bssid && rawTop.bssid && a.bssid.replace(/[:-]/g, '').toUpperCase() === rawTop.bssid.replace(/[:-]/g, '').toUpperCase()) ||
@@ -311,9 +320,9 @@ export default function Overview() {
     ...rawTop,
     evidence: (rawTop.evidence && rawTop.evidence.length > 0) 
       ? rawTop.evidence 
-      : (matchingAlert?.evidence || devices[0].evidence),
-    aiNarration: rawTop.narration || rawTop.aiNarration || matchingAlert?.narration || devices[0].aiNarration,
-    score: rawTop.score || matchingAlert?.score || devices[0].score,
+      : (matchingAlert?.evidence || []),
+    aiNarration: rawTop.narration || rawTop.aiNarration || matchingAlert?.narration || '',
+    score: rawTop.score || matchingAlert?.score || 0,
   };
 
   return (
@@ -326,20 +335,18 @@ export default function Overview() {
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-widest uppercase text-muted-foreground">
               <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot inline-block" />
-              System Status — Operational
+              System Status — {liveNodeCount > 0 ? 'Monitoring' : 'Waiting for nodes'}
             </div>
             <h1 className="text-3xl font-bold tracking-tight text-foreground">ORBIT Security Overview</h1>
             <p className="text-muted-foreground text-sm">Real-time wireless environment intelligence</p>
           </div>
           <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <div className="flex items-center gap-1.5 bg-status-live-bg border border-status-live/20 rounded-full px-3 py-1.5 text-status-live font-medium text-xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
-              Node A — Live
-            </div>
-            <div className="flex items-center gap-1.5 bg-status-live-bg border border-status-live/20 rounded-full px-3 py-1.5 text-status-live font-medium text-xs">
-              <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
-              Node B — Live
-            </div>
+            {liveNodes.map(node => (
+              <div key={node.id} className={`flex items-center gap-1.5 border rounded-full px-3 py-1.5 font-medium text-xs ${node.status === 'LIVE' ? 'bg-status-live-bg border-status-live/20 text-status-live' : 'bg-muted border-border text-muted-foreground'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${node.status === 'LIVE' ? 'bg-status-live animate-pulse-dot' : 'bg-muted-foreground'}`} />
+                {node.name} — {node.status === 'LIVE' ? 'Live' : 'Offline'}
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -378,9 +385,9 @@ export default function Overview() {
         />
         <MetricCard
           label="Node Health"
-          value="100%"
-          sub="All systems nominal"
-          color="text-status-live"
+          value={liveNodes.length > 0 ? `${Math.round((liveNodeCount / liveNodes.length) * 100)}%` : '—'}
+          sub={`${liveNodeCount}/${liveNodes.length || 0} nodes live`}
+          color={liveNodeCount === liveNodes.length && liveNodes.length > 0 ? 'text-status-live' : 'text-status-suspicious'}
           delay={250}
           icon={<svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>}
         />
@@ -473,8 +480,10 @@ export default function Overview() {
           {(() => {
             const norm = (topDevice.aiNarration || topDevice.narration || '').toLowerCase();
             const rules = (topDevice.evidence || []).map((e: any) => (e.rule || e.label || '').toLowerCase()).join(' ');
-            let attackName = "Rogue Access Point Impersonation (Evil Twin Attack)";
-            let simpleSummary = `An unauthorized transmitter is broadcasting '${topDevice.ssid}', which matches a network in the system's trusted whitelist, but with security disabled.`;
+            let attackName = topDevice.score > 0 ? "Suspicious Radio Signal Anomaly" : "No active threat evidence";
+            let simpleSummary = topDevice.score > 0
+              ? (topDevice.aiNarration || `Live evidence raised the threat score for '${topDevice.ssid}'.`)
+              : 'The live detector has not produced threat evidence for a recently active device.';
 
             if (norm.includes('karma') || rules.includes('karma') || rules.includes('probe')) {
               attackName = "Automated Probe Response Trap (Karma Attack)";
@@ -542,11 +551,11 @@ export default function Overview() {
             <span className="text-xs text-muted-foreground">Frames/sec</span>
           </div>
           <div className="space-y-4">
-            {nodes.map(n => (
+            {liveNodes.map(n => (
               <div key={n.id} className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
+                    <span className={`w-1.5 h-1.5 rounded-full ${n.status === 'LIVE' ? 'bg-status-live animate-pulse-dot' : 'bg-muted-foreground'}`} />
                     <span className="font-semibold text-foreground">{n.name}</span>
                   </div>
                   <div className="flex items-center gap-3 text-muted-foreground">
@@ -555,8 +564,8 @@ export default function Overview() {
                   </div>
                 </div>
                 <div className="flex items-end gap-1 h-8">
-                  {n.sparkline.slice(-20).map((v, i) => {
-                    const max = Math.max(...n.sparkline);
+                  {n.sparkline.slice(-20).map((v: number, i: number) => {
+                    const max = Math.max(...n.sparkline, 1);
                     return (
                       <div
                         key={i}
@@ -574,15 +583,15 @@ export default function Overview() {
           </div>
           <div className="pt-2 border-t border-border/60 grid grid-cols-3 gap-3 text-center text-xs">
             <div>
-              <div className="font-bold text-foreground tabular-nums">{nodes.reduce((s, n) => s + n.framesReceived, 0).toLocaleString()}</div>
+              <div className="font-bold text-foreground tabular-nums">{liveNodes.reduce((s, n) => s + n.framesReceived, 0).toLocaleString()}</div>
               <div className="text-muted-foreground">Total Frames</div>
             </div>
             <div>
-              <div className="font-bold text-foreground tabular-nums">{(nodes.reduce((s, n) => s + n.framesPerSec, 0)).toFixed(1)}</div>
+              <div className="font-bold text-foreground tabular-nums">{(liveNodes.reduce((s, n) => s + n.framesPerSec, 0)).toFixed(1)}</div>
               <div className="text-muted-foreground">Combined fps</div>
             </div>
             <div>
-              <div className="font-bold text-status-live">Nominal</div>
+              <div className={`font-bold ${liveNodeCount === liveNodes.length && liveNodes.length > 0 ? 'text-status-live' : 'text-status-suspicious'}`}>{liveNodeCount === liveNodes.length && liveNodes.length > 0 ? 'Nominal' : 'Degraded'}</div>
               <div className="text-muted-foreground">System State</div>
             </div>
           </div>

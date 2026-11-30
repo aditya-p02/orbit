@@ -11,6 +11,7 @@ typedef struct {
   int8_t   rssi;
   uint8_t  channel;
   uint8_t  subtype;                 // raw 802.11 management frame subtype
+  bool     is_eapol;                // EAPOL marker; payload bytes are never retained
   uint16_t seq_num;
   uint8_t  addr1[6];                // receiver / destination address
   uint8_t  addr2[6];                // transmitter / source address

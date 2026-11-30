@@ -9,23 +9,37 @@ function mapBackendDevice(d: any): Device {
     ? normMac.match(/.{1,2}/g)?.join(':') || normMac
     : (d.mac || d.bssid || d.id || '—');
 
-  const rawType = d.device_type || d.deviceType || (normMac.startsWith('EE11') ? 'BLE' : normMac.startsWith('1234') ? 'Client' : 'AP');
+  const rawType = d.device_type || d.deviceType || 'Unknown';
   const dType = rawType.toUpperCase();
+  const firstOctet = Number.parseInt(normMac.slice(0, 2), 16);
+  const isRandomizedClient = dType === 'CLIENT' && Number.isFinite(firstOctet) && (firstOctet & 0x02) !== 0;
+  const suffix = formattedMac.split(':').slice(-3).join(':');
 
   let defaultSsid = 'Hidden Network';
   if (dType === 'BLE') defaultSsid = 'BLE Tracking Beacon';
-  else if (dType === 'CLIENT') defaultSsid = 'Client Station';
+  else if (dType === 'CLIENT') defaultSsid = `Client · ${suffix}`;
+  const rawSsid = String(d.ssid || '').trim();
+  const ssid = dType === 'CLIENT' && (!rawSsid || rawSsid === 'Client Station')
+    ? defaultSsid
+    : rawSsid.includes('\uFFFD') ? `Unreadable SSID · ${suffix}` : rawSsid || defaultSsid;
+  const lastSeenTs = Number(d.last_seen || 0);
+  const ageSeconds = lastSeenTs ? Math.max(0, Math.floor(Date.now() / 1000 - lastSeenTs)) : null;
+  const lastSeen = ageSeconds === null
+    ? '—'
+    : ageSeconds < 60 ? `${ageSeconds}s ago` : `${Math.floor(ageSeconds / 60)}m ago`;
 
   return {
     id: normMac || d.id,
     bssid: formattedMac,
-    ssid: d.ssid || defaultSsid,
-    vendor: d.vendor || (dType === 'BLE' ? 'BLE Peripheral' : dType === 'CLIENT' ? 'Client Hardware' : 'Unknown Vendor'),
+    ssid,
+    vendor: d.vendor || (isRandomizedClient ? 'Randomized client address' : dType === 'BLE' ? 'BLE Peripheral' : dType === 'CLIENT' ? 'Client Hardware' : 'Unknown Vendor'),
     deviceType: dType,
     device_type: dType,
+    isRandomized: isRandomizedClient,
     state: (d.state || 'Unknown').toUpperCase(),
     score: d.score || 0,
-    lastSeen: d.last_seen ? new Date(d.last_seen * 1000).toLocaleTimeString() : 'Just now',
+    lastSeen,
+    last_seen: d.last_seen,
     channel: d.channel || 0,
     rssi: d.rssi || -80,
     evidence: d.evidence || [],
@@ -234,7 +248,7 @@ function DeviceDrawer({ device, onClose }: { device: Device; onClose: () => void
           )}
 
           {/* Prominent AI Threat Breakdown */}
-          {(() => {
+          {(device.score > 0 || device.evidence.length > 0) && (() => {
             const threat = getDetailedThreatExplanation(device.aiNarration, device.ssid, device.evidence);
             return (
               <div className="relative overflow-hidden bg-gradient-to-r from-primary/15 via-primary/8 to-background border-2 border-primary/30 rounded-2xl p-4 shadow-sm space-y-2.5">
@@ -267,7 +281,7 @@ function DeviceDrawer({ device, onClose }: { device: Device; onClose: () => void
             );
           })()}
 
-          <div className="flex gap-3 pt-2">
+          {(device.deviceType || device.device_type) === 'AP' && <div className="flex gap-3 pt-2">
             <button
               onClick={handleWhitelist}
               disabled={whitelisting}
@@ -282,7 +296,7 @@ function DeviceDrawer({ device, onClose }: { device: Device; onClose: () => void
             >
               {whitelisting ? 'Updating...' : '✕ Remove from Whitelist'}
             </button>
-          </div>
+          </div>}
         </div>
       </div>
     </div>
@@ -298,10 +312,9 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
 
   const fetchDevices = async () => {
     try {
-      setLoading(true);
       setError(null);
       const data = await api.getDevices();
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         // Deduplicate devices by normalized MAC address
         const seen = new Set<string>();
         const unique: Device[] = [];
@@ -315,18 +328,7 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
         }
         setDevices(unique);
       } else {
-        const { devices: fallbackDevices } = await import('../data/mockData');
-        const seen = new Set<string>();
-        const unique: Device[] = [];
-        for (const item of fallbackDevices) {
-          const mapped = mapBackendDevice(item);
-          const key = mapped.id.replace(/[:-]/g, '').toUpperCase();
-          if (!seen.has(key)) {
-            seen.add(key);
-            unique.push(mapped);
-          }
-        }
-        setDevices(unique);
+        throw new Error('Invalid device response from backend');
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load devices');
@@ -337,6 +339,8 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
 
   useEffect(() => {
     fetchDevices();
+    const poll = window.setInterval(fetchDevices, 5000);
+    return () => window.clearInterval(poll);
   }, []);
 
   const filters = ['All', 'Flagged', 'Suspicious', 'Watching', 'AP', 'Clients', 'BLE', 'Unknown'];
@@ -349,6 +353,13 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
     return d.state === filter.toUpperCase();
   });
 
+  const filterCount = (name: string) => {
+    if (name === 'AP') return devices.filter(d => (d.deviceType || d.device_type) === 'AP').length;
+    if (name === 'Clients') return devices.filter(d => (d.deviceType || d.device_type) === 'CLIENT').length;
+    if (name === 'BLE') return devices.filter(d => (d.deviceType || d.device_type) === 'BLE').length;
+    return devices.filter(d => d.state === name.toUpperCase()).length;
+  };
+
   if (loading) {
     return (
       <div className="p-6 space-y-4 animate-fade-in">
@@ -360,7 +371,7 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
     );
   }
 
-  if (error) {
+  if (error && devices.length === 0) {
     return (
       <div className="p-6 space-y-4 animate-fade-in">
         <div className="bg-status-flagged-bg border border-status-flagged/20 rounded-2xl p-4 text-status-flagged">
@@ -377,7 +388,7 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-foreground">Detected Devices</h1>
-          <p className="text-xs text-muted-foreground mt-0.5">{devices.length} devices in wireless environment</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{devices.length} devices active in the last 5 minutes</p>
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
@@ -399,14 +410,33 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
             {f}
             {f !== 'All' && (
               <span className="ml-1.5 opacity-70">
-                {devices.filter(d => d.state === f.toUpperCase()).length}
+                {filterCount(f)}
               </span>
             )}
           </button>
         ))}
       </div>
 
+      {devices.some(device => device.deviceType === 'CLIENT') && (
+        <div className="rounded-2xl border border-cyan-500/20 bg-cyan-500/5 px-4 py-3 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">Why several clients?</span>{' '}
+          Phones and laptops send probe traffic with privacy-randomized MAC addresses. ORBIT keeps each observed address separate because different randomized addresses cannot be safely merged into one physical device.
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-status-suspicious/20 bg-status-suspicious-bg px-3 py-2 text-xs text-status-suspicious">
+          Live refresh failed; showing the last successful device list.
+        </div>
+      )}
+
       <div className="space-y-2">
+        {filtered.length === 0 && (
+          <div className="bg-card rounded-2xl border border-border/60 p-8 text-center card-shadow">
+            <div className="text-sm font-semibold text-foreground">No recently active devices</div>
+            <div className="text-xs text-muted-foreground mt-1">Waiting for live frames from the ESP sensor nodes.</div>
+          </div>
+        )}
         {filtered.map(device => {
           const cfg = stateConfig[device.state as keyof typeof stateConfig] || stateConfig.UNKNOWN;
           const isSelected = selectedDevice === device.bssid;
@@ -442,19 +472,14 @@ export default function Devices({ selectedDevice, onSelectDevice }: { selectedDe
                         CLIENT
                       </span>
                     )}
+                    {device.isRandomized && (
+                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-500 border border-violet-500/30">
+                        RANDOMIZED MAC
+                      </span>
+                    )}
                     {device.deviceType === 'AP' && device.state === 'UNKNOWN' && (
                       <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border">
                         AP
-                      </span>
-                    )}
-                    {device.state === 'FLAGGED' && (
-                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-status-flagged-bg text-status-flagged border border-status-flagged/30">
-                        ROGUE CLONE
-                      </span>
-                    )}
-                    {device.state === 'SUSPICIOUS' && (
-                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-status-suspicious-bg text-status-suspicious border border-status-suspicious/30">
-                        PROBE TRAP
                       </span>
                     )}
                   </div>

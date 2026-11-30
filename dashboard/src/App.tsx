@@ -5,8 +5,9 @@ import Devices from './components/Devices';
 import Alerts from './components/Alerts';
 import Nodes from './components/Nodes';
 import Proximity from './components/Proximity';
-import Clients from './components/Clients';
 import Timeline from './components/Timeline';
+import Clients from './components/Clients';
+import { api, fetchWithAuth } from './lib/api';
 
 type Tab = 'overview' | 'devices' | 'alerts' | 'nodes' | 'proximity' | 'timeline' | 'clients';
 
@@ -125,11 +126,15 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [clientGroupingEnabled, setClientGroupingEnabled] = useState(false);
   useEffect(() => {
+    const signOut = () => setUser(null);
+    window.addEventListener('orbit:unauthorized', signOut);
+    return () => window.removeEventListener('orbit:unauthorized', signOut);
+  }, []);
+  useEffect(() => {
     if (!user) { setClientGroupingEnabled(false); return; }
     let active = true;
-    fetch('/api/client-groups/status', { credentials: 'include' })
-      .then(async response => {
-        const status = response.ok ? await response.json() : null;
+    fetchWithAuth('/api/client-groups/status')
+      .then(status => {
         if (active) setClientGroupingEnabled(status?.enabled === true);
       })
       .catch(() => { if (active) setClientGroupingEnabled(false); });
@@ -140,14 +145,50 @@ export default function App() {
   const [selectedDevice, setSelectedDevice] = useState<string | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; message: string }[]>([]);
-  const [alertBadge, setAlertBadge] = useState(2);
+  const [alertBadge, setAlertBadge] = useState(0);
+  const [nodeStatuses, setNodeStatuses] = useState<Array<{ id: string; status: string }>>([]);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [indicatorStyle, setIndicatorStyle] = useState({ left: 0, width: 0 });
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setUser(data.username);
+      } else {
+        setUser(null);
+      }
+    } catch {
+      setUser(null);
+    } finally {
+      setAuthChecked(true);
+    }
+  }, []);
 
   // Auth check - always runs
   useEffect(() => {
     checkAuth();
-  }, []);
+  }, [checkAuth]);
+
+  useEffect(() => {
+    if (!user) return;
+    const refreshStatus = async () => {
+      try {
+        const [health, alerts] = await Promise.all([api.getHealth(), api.getAlerts()]);
+        setNodeStatuses(Object.entries(health.nodes || {}).map(([id, node]: [string, any]) => ({
+          id,
+          status: String(node.status || 'OFFLINE').toUpperCase(),
+        })));
+        if (Array.isArray(alerts)) setAlertBadge(alerts.filter((alert: any) => !alert.resolved).length);
+      } catch {
+        setNodeStatuses(previous => previous.map(node => ({ ...node, status: 'OFFLINE' })));
+      }
+    };
+    refreshStatus();
+    const poll = window.setInterval(refreshStatus, 5000);
+    return () => window.clearInterval(poll);
+  }, [user]);
 
   // Command palette keyboard shortcut - always runs
   useEffect(() => {
@@ -173,22 +214,6 @@ export default function App() {
       });
     }
   }, [activeTab]);
-
-  const checkAuth = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/auth/me`, { credentials: 'include' });
-      if (res.ok) {
-        const data = await res.json();
-        setUser(data.username);
-      } else {
-        setUser(null);
-      }
-    } catch {
-      setUser(null);
-    } finally {
-      setAuthChecked(true);
-    }
-  };
 
   const handleAuth = async (username: string) => {
     setUser(username);
@@ -260,10 +285,10 @@ export default function App() {
           <div className="flex items-center gap-2 flex-shrink-0 ml-auto md:ml-0">
             {/* Node status */}
             <div className="hidden lg:flex items-center gap-2 text-xs">
-              {['Node A', 'Node B'].map(name => (
-                <div key={name} className="flex items-center gap-1.5 text-muted-foreground">
-                  <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
-                  <span className="font-medium">{name}</span>
+              {nodeStatuses.map(node => (
+                <div key={node.id} className="flex items-center gap-1.5 text-muted-foreground">
+                  <span className={`w-1.5 h-1.5 rounded-full ${node.status === 'LIVE' ? 'bg-status-live animate-pulse-dot' : 'bg-muted-foreground'}`} />
+                  <span className="font-medium">Node {node.id}</span>
                 </div>
               ))}
             </div>
@@ -335,7 +360,7 @@ export default function App() {
           {activeTab === 'nodes' && <Nodes />}
           {activeTab === 'clients' && clientGroupingEnabled && <Clients />}
           {activeTab === 'proximity' && (
-            <Proximity selectedDevice={selectedDevice} onSelectDevice={setSelectedDevice} />
+            <Proximity selectedDevice={selectedDevice} onSelectDevice={setSelectedDevice} clientGroupingEnabled={clientGroupingEnabled} />
           )}
           {activeTab === 'timeline' && (
             <Timeline selectedDevice={selectedDevice} />

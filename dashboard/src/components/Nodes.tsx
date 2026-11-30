@@ -1,13 +1,26 @@
 import { useState, useEffect } from 'react';
-import { nodes as initialNodes } from '../data/mockData';
+import { api } from '../lib/api';
+
+interface NodeView {
+  id: string;
+  name: string;
+  status: string;
+  framesReceived: number;
+  framesPerSec: number;
+  queueDepth: number;
+  lastFrameMs: number | null;
+  sparkline: number[];
+  queueHistory: number[];
+}
 
 function Sparkline({ data, color = '#6366F1', height = 48 }: { data: number[]; color?: string; height?: number }) {
+  if (data.length === 0) return <div style={{ height }} />;
   const max = Math.max(...data);
   const min = Math.min(...data);
   const range = max - min || 1;
   const w = 200;
   const points = data.map((v, i) => {
-    const x = (i / (data.length - 1)) * w;
+    const x = data.length === 1 ? w : (i / (data.length - 1)) * w;
     const y = height - ((v - min) / range) * height;
     return `${x},${y}`;
   }).join(' ');
@@ -26,7 +39,7 @@ function Sparkline({ data, color = '#6366F1', height = 48 }: { data: number[]; c
       {/* Last point dot */}
       {data.length > 0 && (
         <circle
-          cx={(data.length - 1) / (data.length - 1) * w}
+          cx={w}
           cy={height - ((data[data.length - 1] - min) / range) * height}
           r="3"
           fill={color}
@@ -47,21 +60,39 @@ function StatBox({ label, value, sub }: { label: string; value: string | number;
 }
 
 export default function Nodes() {
-  const [nodeData, setNodeData] = useState(initialNodes);
+  const [nodeData, setNodeData] = useState<NodeView[]>([]);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const id = setInterval(() => {
-      setNodeData(prev => prev.map(n => ({
-        ...n,
-        framesReceived: n.framesReceived + Math.floor(n.framesPerSec),
-        framesPerSec: Math.max(8, Math.min(30, n.framesPerSec + (Math.random() - 0.5) * 1.5)),
-        queueDepth: Math.max(0, Math.min(30, n.queueDepth + Math.floor((Math.random() - 0.5) * 3))),
-        lastFrameMs: Math.floor(Math.random() * 500 + 100),
-        sparkline: [...n.sparkline.slice(1), n.framesPerSec + (Math.random() - 0.5) * 2],
-        queueHistory: [...n.queueHistory.slice(1), n.queueDepth],
-      })));
-    }, 1000);
-    return () => clearInterval(id);
+    const loadHealth = async () => {
+      try {
+        const health = await api.getHealth();
+        const entries = Object.entries(health.nodes || {});
+        setNodeData(previous => entries.map(([id, raw]: [string, any]) => {
+          const prior = previous.find(node => node.id === id);
+          const fps = Number(raw.fps || 0);
+          const queueDepth = Number(raw.queue_depth || 0);
+          return {
+            id,
+            name: `Node ${id}`,
+            status: String(raw.status || 'OFFLINE').toUpperCase(),
+            framesReceived: Number(raw.frames || 0),
+            framesPerSec: fps,
+            queueDepth,
+            lastFrameMs: raw.last_frame_ts ? Math.max(0, Date.now() - Number(raw.last_frame_ts) * 1000) : null,
+            sparkline: [...(prior?.sparkline || []).slice(-19), fps],
+            queueHistory: [...(prior?.queueHistory || []).slice(-19), queueDepth],
+          };
+        }));
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Node telemetry unavailable');
+        setNodeData(previous => previous.map(node => ({ ...node, status: 'OFFLINE', framesPerSec: 0 })));
+      }
+    };
+    loadHealth();
+    const id = window.setInterval(loadHealth, 2000);
+    return () => window.clearInterval(id);
   }, []);
 
   return (
@@ -70,6 +101,12 @@ export default function Nodes() {
         <h1 className="text-xl font-bold text-foreground">Node Health</h1>
         <p className="text-xs text-muted-foreground mt-0.5">Real-time telemetry from sensor nodes</p>
       </div>
+
+      {error && <div className="text-xs text-status-flagged bg-status-flagged-bg border border-status-flagged/20 rounded-xl p-3">{error}</div>}
+
+      {nodeData.length === 0 && !error && (
+        <div className="bg-card rounded-2xl border border-border/60 p-8 text-center text-sm text-muted-foreground">Waiting for node telemetry…</div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {nodeData.map((node) => (
@@ -80,12 +117,12 @@ export default function Nodes() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="text-lg font-bold text-foreground">{node.name}</h2>
-                    <span className="flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-status-live bg-status-live-bg border border-status-live/20 rounded-full px-2 py-0.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-status-live animate-pulse-dot" />
+                    <span className={`flex items-center gap-1.5 text-[10px] font-bold tracking-wider rounded-full px-2 py-0.5 border ${node.status === 'LIVE' ? 'text-status-live bg-status-live-bg border-status-live/20' : 'text-muted-foreground bg-muted border-border'}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${node.status === 'LIVE' ? 'bg-status-live animate-pulse-dot' : 'bg-muted-foreground'}`} />
                       {node.status}
                     </span>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">Last frame: {node.lastFrameMs}ms ago</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">Last frame: {node.lastFrameMs === null ? 'never' : `${Math.round(node.lastFrameMs)}ms ago`}</p>
                 </div>
                 <div className="w-10 h-10 rounded-2xl bg-secondary flex items-center justify-center">
                   <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -112,7 +149,7 @@ export default function Nodes() {
                 />
                 <StatBox
                   label="Last Frame"
-                  value={`${node.lastFrameMs}ms`}
+                  value={node.lastFrameMs === null ? '—' : `${Math.round(node.lastFrameMs)}ms`}
                   sub="Recency"
                 />
               </div>
@@ -164,7 +201,9 @@ export default function Nodes() {
           <div className="text-xs text-muted-foreground mt-1">Total Queue</div>
         </div>
         <div>
-          <div className="text-xl font-bold text-status-live">Nominal</div>
+          <div className={`text-xl font-bold ${nodeData.length > 0 && nodeData.every(n => n.status === 'LIVE') ? 'text-status-live' : 'text-status-suspicious'}`}>
+            {nodeData.length > 0 && nodeData.every(n => n.status === 'LIVE') ? 'Nominal' : 'Degraded'}
+          </div>
           <div className="text-xs text-muted-foreground mt-1">System State</div>
         </div>
       </div>

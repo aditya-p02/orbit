@@ -1,23 +1,12 @@
 import { useState, useEffect, useMemo } from 'react';
 import { api } from '../lib/api';
-import { timelineEvents as defaultEvents, type TimelineEvent } from '../data/mockData';
+import type { TimelineEvent } from '../lib/api';
 
 const severityConfig: Record<string, { color: string; bg: string; border: string; dot: string; label: string }> = {
   FLAGGED: { color: 'text-status-flagged', bg: 'bg-status-flagged-bg', border: 'border-status-flagged/30', dot: '#EF4444', label: 'Flagged Attack' },
   SUSPICIOUS: { color: 'text-status-suspicious', bg: 'bg-status-suspicious-bg', border: 'border-status-suspicious/30', dot: '#F59E0B', label: 'Suspicious Anomaly' },
   WATCHING: { color: 'text-status-watching', bg: 'bg-status-watching-bg', border: 'border-status-watching/30', dot: '#EAB308', label: 'Watching Proximity' },
   UNKNOWN: { color: 'text-muted-foreground', bg: 'bg-muted', border: 'border-border', dot: '#94A3B8', label: 'Baseline & Station' },
-};
-
-const CANONICAL_DEVICES: Record<string, { ssid: string }> = {
-  'AABBCC001199': { ssid: 'HomeNet-5G [Rogue Clone]' },
-  'EEFF00112233': { ssid: 'KarmaNet' },
-  'AABBCC001122': { ssid: 'HomeNet-5G [Base AP]' },
-  'DEADBEEF0001': { ssid: 'Free_Cafe_WiFi' },
-  'CCDDEE003344': { ssid: 'NETGEAR-Office' },
-  '50C7BF112233': { ssid: 'AndroidAP' },
-  '123456789ABC': { ssid: 'Client Station' },
-  'EE1122334455': { ssid: 'BLE Tracking Beacon' },
 };
 
 function formatEvent(raw: any, index: number): TimelineEvent {
@@ -34,12 +23,11 @@ function formatEvent(raw: any, index: number): TimelineEvent {
     sev = 'WATCHING';
   }
 
-  const canonical = CANONICAL_DEVICES[normMac];
-  let ssid = raw.ssid || canonical?.ssid || (normMac.startsWith('EE11') ? 'BLE Tracking Beacon' : 'Airspace Entity');
+  const ssid = raw.ssid || 'Airspace Entity';
 
   const timeStr = raw.timestamp
     ? (typeof raw.timestamp === 'number' ? new Date(raw.timestamp * 1000).toLocaleTimeString() : String(raw.timestamp))
-    : '00:24:50';
+    : '—';
 
   let eventType = raw.type || raw.event_type || 'RF Observation';
   eventType = eventType.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
@@ -58,7 +46,7 @@ function formatEvent(raw: any, index: number): TimelineEvent {
 }
 
 export default function Timeline({ selectedDevice }: { selectedDevice?: string | null }) {
-  const [events, setEvents] = useState<TimelineEvent[]>(defaultEvents);
+  const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<TimelineEvent | null>(null);
   const [filterDevice, setFilterDevice] = useState<string | null>(selectedDevice || null);
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
@@ -75,19 +63,17 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
   const loadObservations = async () => {
     try {
       const data = await api.getObservations();
-      if (Array.isArray(data) && data.length > 0) {
-        const mapped = data.map(formatEvent);
-        setEvents(mapped);
-      } else {
-        setEvents(defaultEvents.map(formatEvent));
-      }
+      if (!Array.isArray(data)) throw new Error('Invalid observation response from backend');
+      setEvents(data.map(formatEvent));
     } catch {
-      setEvents(defaultEvents.map(formatEvent));
+      setEvents([]);
     }
   };
 
   useEffect(() => {
     loadObservations();
+    const poll = window.setInterval(loadObservations, 5000);
+    return () => window.clearInterval(poll);
   }, []);
 
   // Filtered dataset

@@ -81,10 +81,11 @@ def _walk_ies(body: bytes, start: int) -> dict[int, bytes]:
         val_start = pos + 2
         val_end = val_start + tag_len
         if val_end > n:
-            # truncated tail — keep whatever partial bytes remain, still useful
-            ies[tag] = body[val_start:n]
+            # A partial IE or trailing capture bytes must not replace valid fields.
             break
-        ies[tag] = body[val_start:val_end]
+        # SSID is a singleton: trailing bytes can resemble another SSID IE.
+        if tag != TAG_SSID or (tag not in ies and tag_len <= 32):
+            ies[tag] = body[val_start:val_end]
         pos = val_end
     return ies
 

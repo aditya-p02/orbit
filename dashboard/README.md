@@ -47,3 +47,5 @@ npm run dev
 # Typecheck and build production bundle
 npm run build
 ```
+
+The development server opens on `http://localhost:5173` and proxies API and WebSocket requests to `http://localhost:8000`. Override the backend address with `ORBIT_API_TARGET` when needed.

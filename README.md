@@ -83,6 +83,11 @@ npm run dev
 ```
 *Open `http://localhost:5173` in your browser. Default login: `admin` / `orbit2026`.*
 
+Live dashboard pages show API data only. Devices leave the default list after
+five minutes without a frame and are removed from live storage after fifteen
+minutes. Override these windows with `ORBIT_DEVICE_ACTIVE_WINDOW_S` and
+`ORBIT_DEVICE_RETENTION_S`.
+
 ---
 
 ### 3. Running with Physical ESP32 Hardware
@@ -96,7 +101,8 @@ npm run dev
 2. **Start Backend with Hardware Source**:
    ```bash
    cd backend
-   python -m scripts.run_pipeline --mode hardware --api
+   python -m scripts.run_pipeline --mode hardware \
+     --node-a-port /dev/ttyUSB0 --node-b-port /dev/ttyUSB1 --api
    ```
 
 ---
@@ -119,3 +125,12 @@ npm run build --prefix dashboard
 
 Built for educational purposes, wireless intrusion research, and campus airspace security monitoring.
 Developed by Group SY-I16.
+
+## Hardware Bring-up Status
+
+- Node A: flashed to an ESP32-D0WD-V3 and verified streaming Wi-Fi management-frame JSONL; the backend ingestion validator and parser accepted the live sample.
+- Node B: flashed to the second ESP32-D0WD-V3 and verified producing backend-accepted JSONL while fixed to the test hotspot's channel 1.
+- EAPOL: metadata-only capture code is present, but has not yet been verified with a real EAPOL event.
+- BLE: live scanner firmware is not implemented yet; BLE behavior remains software/mock-only.
+
+See [the completion plan](docs/ORBIT_Completion_Plan.md) for the current acceptance criteria and remaining work.

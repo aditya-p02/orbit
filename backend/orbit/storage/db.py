@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from pathlib import Path
+from orbit.config.settings import DB_PATH
 
-_DB_PATH = Path(__file__).resolve().parents[2] / "orbit.db"
+# Kept as a module-level name for callers/tests that inspect it.
+_DB_PATH = DB_PATH
 _local = threading.local()
 
 

@@ -11,6 +11,7 @@ extern "C" {
 // ---- internal state ----
 static QueueHandle_t s_orbit_queue = nullptr;
 static char s_node_id = '?';
+static uint16_t s_eapol_seq = 0;
 
 // ---------------------------------------------------------------------------
 // Minimal RFC 4648 base64 encoder. Written inline rather than pulling in an
@@ -65,42 +66,72 @@ static void orbit_mac_to_hex(const uint8_t mac[6], char *out /* needs 13 bytes *
 // a queue; the actual JSON/serial work happens later in loop().
 // ---------------------------------------------------------------------------
 static void orbit_promiscuous_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
-  if (type != WIFI_PKT_MGMT) return;   // driver-level filter already restricts to this, checked again defensively
+  if (type != WIFI_PKT_MGMT && type != WIFI_PKT_DATA) return;
 
   auto *pkt = (wifi_promiscuous_pkt_t *)buf;
   const uint8_t *payload = pkt->payload;
   uint16_t len = pkt->rx_ctrl.sig_len;
 
-  if (len < 24) return;                // shorter than a minimal mgmt header — malformed/truncated, skip
+  if (len < 24) return;
 
   uint8_t ftype   = (payload[0] >> 2) & 0x03;
   uint8_t subtype = (payload[0] >> 4) & 0x0F;
-  if (ftype != 0) return;              // 0 = management frame; that's all ORBIT cares about
-
-  bool wanted = (subtype == ORBIT_SUBTYPE_PROBE_REQ  || subtype == ORBIT_SUBTYPE_PROBE_RESP ||
-                 subtype == ORBIT_SUBTYPE_BEACON     || subtype == ORBIT_SUBTYPE_DISASSOC   ||
-                 subtype == ORBIT_SUBTYPE_AUTH       || subtype == ORBIT_SUBTYPE_DEAUTH);
-  if (!wanted) return;
+  bool is_eapol = false;
+  if (ftype == 0 && type == WIFI_PKT_MGMT) {
+    bool wanted = (subtype == ORBIT_SUBTYPE_PROBE_REQ  || subtype == ORBIT_SUBTYPE_PROBE_RESP ||
+                   subtype == ORBIT_SUBTYPE_BEACON     || subtype == ORBIT_SUBTYPE_DISASSOC   ||
+                   subtype == ORBIT_SUBTYPE_AUTH       || subtype == ORBIT_SUBTYPE_DEAUTH);
+    if (!wanted) return;
+  } else if (ftype == 2 && type == WIFI_PKT_DATA) {
+    // Accept only LLC/SNAP EAPOL (0x888e). No data frame bytes or EAPOL
+    // contents are copied into the event or sent over serial.
+    uint8_t fc1 = payload[1];
+    bool to_ds = (fc1 & 0x01) != 0;
+    bool from_ds = (fc1 & 0x02) != 0;
+    if (to_ds && from_ds) return; // four-address/WDS frame: unsupported
+    uint16_t llc_offset = 24;
+    if ((subtype & 0x08) != 0) llc_offset += 2; // QoS control
+    if ((fc1 & 0x80) != 0 && (subtype & 0x08) != 0) llc_offset += 4; // HT control
+    if (len < llc_offset + 8) return;
+    const uint8_t *llc = payload + llc_offset;
+    if (llc[0] != 0xAA || llc[1] != 0xAA || llc[2] != 0x03 ||
+        llc[3] != 0x00 || llc[4] != 0x00 || llc[5] != 0x00 ||
+        llc[6] != 0x88 || llc[7] != 0x8E) return;
+    is_eapol = true;
+  } else {
+    return;
+  }
 
   orbit_frame_event_t ev;
   ev.node_id = s_node_id;
   ev.rssi    = pkt->rx_ctrl.rssi;
   ev.channel = pkt->rx_ctrl.channel;
-  ev.subtype = subtype;
+  ev.subtype = is_eapol ? 0xFF : subtype;
+  ev.is_eapol = is_eapol;
 
-  // Sequence Control field: low 4 bits = fragment number, top 12 bits = sequence
-  // number. ORBIT only needs the sequence number (for continuity checks on the
-  // laptop side), so the fragment bits are dropped here.
-  uint16_t seq_ctrl = payload[22] | (payload[23] << 8);
-  ev.seq_num = seq_ctrl >> 4;
-
-  memcpy(ev.addr1, payload + 4, 6);
-  memcpy(ev.addr2, payload + 10, 6);
-  memcpy(ev.addr3, payload + 16, 6);
-
-  uint16_t copy_len = (len > ORBIT_MAX_CAPTURE_LEN) ? ORBIT_MAX_CAPTURE_LEN : len;
-  memcpy(ev.frame_data, payload, copy_len);
-  ev.frame_len = copy_len;
+  if (is_eapol) {
+    bool to_ds = (payload[1] & 0x01) != 0;
+    if (to_ds) {
+      memcpy(ev.addr1, payload + 4, 6);  // AP/BSSID
+      memcpy(ev.addr2, payload + 10, 6); // client
+    } else {
+      memcpy(ev.addr1, payload + 10, 6); // AP/BSSID
+      memcpy(ev.addr2, payload + 4, 6);  // client
+    }
+    memcpy(ev.addr3, ev.addr1, 6);       // canonical BSSID for correlation
+    ev.seq_num = s_eapol_seq++;
+    ev.frame_len = 0;                    // deliberately discard handshake bytes
+  } else {
+    // Sequence Control: low 4 bits are the fragment number; keep the sequence.
+    uint16_t seq_ctrl = payload[22] | (payload[23] << 8);
+    ev.seq_num = seq_ctrl >> 4;
+    memcpy(ev.addr1, payload + 4, 6);
+    memcpy(ev.addr2, payload + 10, 6);
+    memcpy(ev.addr3, payload + 16, 6);
+    uint16_t copy_len = (len > ORBIT_MAX_CAPTURE_LEN) ? ORBIT_MAX_CAPTURE_LEN : len;
+    memcpy(ev.frame_data, payload, copy_len);
+    ev.frame_len = copy_len;
+  }
 
   // Non-blocking send: if the queue is full, drop the frame rather than stall
   // the Wi-Fi driver. Under a genuine beacon/probe flood this will drop some
@@ -113,8 +144,10 @@ void orbit_sniffer_begin(char node_id) {
   s_node_id = node_id;
   s_orbit_queue = xQueueCreate(12, sizeof(orbit_frame_event_t));
 
-  WiFi.mode(WIFI_MODE_NULL);   // no STA/AP connection — pure listen mode, avoids the
-                                // Wi-Fi-upload-while-sniffing conflict entirely
+  // Start the radio in station mode but never associate to an AP. WIFI_MODE_NULL
+  // does not initialize/start the radio on Arduino-ESP32 when already in NULL,
+  // so promiscuous mode and channel changes would silently fail.
+  WiFi.mode(WIFI_STA);
 
   // Driver-level filter: only management frames are handed to the callback at
   // all, so we're not paying the callback-invocation cost for every data frame
@@ -122,11 +155,11 @@ void orbit_sniffer_begin(char node_id) {
   // wifi_promiscuous_filter_t, comment this block out — the software check in
   // orbit_promiscuous_cb() above still filters correctly, just less efficiently.)
   wifi_promiscuous_filter_t filter;
-  filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+  filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
   esp_wifi_set_promiscuous_filter(&filter);
 
-  esp_wifi_set_promiscuous(true);
   esp_wifi_set_promiscuous_rx_cb(&orbit_promiscuous_cb);
+  esp_wifi_set_promiscuous(true);
 }
 
 void orbit_sniffer_set_channel(uint8_t channel) {
@@ -149,7 +182,7 @@ void orbit_sniffer_emit(const orbit_frame_event_t &ev) {
 
   Serial.printf(
       "{\"node\":\"%c\",\"rssi\":%d,\"ch\":%u,\"subtype\":%u,\"seq\":%u,"
-      "\"a1\":\"%s\",\"a2\":\"%s\",\"a3\":\"%s\",\"len\":%u,\"data\":\"%s\"}\n",
+      "\"a1\":\"%s\",\"a2\":\"%s\",\"a3\":\"%s\",\"len\":%u,\"data\":\"%s\",\"eapol\":%s}\n",
       ev.node_id, ev.rssi, ev.channel, ev.subtype, ev.seq_num,
-      a1, a2, a3, ev.frame_len, b64buf);
+      a1, a2, a3, ev.frame_len, b64buf, ev.is_eapol ? "true" : "false");
 }

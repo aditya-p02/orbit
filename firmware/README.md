@@ -15,21 +15,21 @@ firmware/
 
 ## What this does
 
-Each node captures 802.11 **management frames only** (beacon, probe request/response, deauth, disassoc, auth), pulls out the cheap fields on-device (addresses, RSSI, channel, sequence number), and forwards the raw frame bytes (base64-encoded) over USB serial as one JSON line per event. **No Wi-Fi IE parsing happens on the ESP32** — that's deliberate, matching the design doc's sensor/brain split. Full parsing (SSID, RSN cipher suites, vendor tags, etc.) happens on the laptop in Phase 2, where CPU and RAM aren't a constraint.
+Each node captures selected 802.11 management frames (beacon, probe request/response, deauth, disassoc, auth) and EAPOL data frames. Management frames include bounded raw bytes for laptop-side parsing. EAPOL frames are identified by LLC/SNAP EtherType `0x888E`; only node, channel, RSSI, addresses, and a marker are emitted. EAPOL payload bytes are discarded on the ESP32 and never sent to the backend.
 
 Transport is USB serial, not Wi-Fi — this is what avoids the single-radio conflict between sniffing and uploading.
 
 ## Setup
 
 1. Install [PlatformIO](https://platformio.org/) (VS Code extension, or CLI via `pip install platformio`)
-2. Set `ORBIT_HOME_CHANNEL` in `src/main_node_b.cpp` to match whatever channel your test/demo network broadcasts on
+2. For Node B, set `ORBIT_HOME_CHANNEL` in the `node_b` `build_flags` in `platformio.ini` to the controlled network's 2.4 GHz channel (currently channel 1 for the test hotspot)
 3. Connect Node A's board, then:
    ```bash
-   pio run -e node_a -t upload
+   pio run -e node_a -t upload --upload-port /dev/ttyUSB0
    ```
 4. Connect Node B's board, then:
    ```bash
-   pio run -e node_b -t upload
+   pio run -e node_b -t upload --upload-port /dev/ttyUSB0
    ```
 
 ## Testing (Phase 1 exit criteria)
@@ -37,7 +37,7 @@ Transport is USB serial, not Wi-Fi — this is what avoids the single-radio conf
 With a node connected, open its serial monitor:
 
 ```bash
-pio device monitor -e node_a
+pio device monitor -b 115200 --port /dev/ttyUSB0
 ```
 
 Turn on a phone's Wi-Fi near the node. You should see JSON lines appear, e.g.:
@@ -46,7 +46,7 @@ Turn on a phone's Wi-Fi near the node. You should see JSON lines appear, e.g.:
 {"node":"A","rssi":-52,"ch":6,"subtype":8,"seq":1841,"a1":"ffffffffffff","a2":"aabbccddeeff","a3":"aabbccddeeff","len":142,"data":"gAA...=="}
 ```
 
-**Phase 1 is done when:** both nodes independently stream valid JSON for at least 10 minutes without crashing, hanging, or the queue silently starving (watch for gaps longer than a few seconds while a phone's Wi-Fi is actively nearby).
+**Hardware verification is pending:** build and capture a valid JSONL sample from each node, then run the stability period before claiming completion.
 
 ## Known constraints, on purpose
 
@@ -57,4 +57,4 @@ Turn on a phone's Wi-Fi near the node. You should see JSON lines appear, e.g.:
 
 ## A note on verification
 
-This hasn't been compiled in a live PlatformIO/ESP-IDF environment here — I don't have network access to the Espressif toolchain from this sandbox. The `esp_wifi_*` calls and packet structure fields match the standard ESP-IDF API, but if you hit a compile error (most likely candidates: `wifi_promiscuous_filter_t` naming, or `esp_wifi.h` include path on your specific Arduino-ESP32 core version), paste the error and we'll fix it together.
+The Node A environment compiled successfully with PlatformIO, Espressif 32 platform 8.0.0, and Arduino-ESP32 3.3.12. One ESP32-D0WD-V3 was flashed on `/dev/ttyUSB0`; a live sample produced valid JSONL that the backend ingestion validator and parser accepted. Build artifacts and the PlatformIO core are kept outside the repository under `/tmp/orbit-esp-tools`.

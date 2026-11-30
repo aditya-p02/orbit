@@ -69,11 +69,18 @@ ALERT_COOLDOWN_S = float(os.environ.get("ORBIT_ALERT_COOLDOWN_S", "60"))
 # Hardware / network
 # ---------------------------------------------------------------------------
 
-NODE_A_PORT         = os.environ.get("ORBIT_NODE_A_PORT", "COM5")
-NODE_B_PORT         = os.environ.get("ORBIT_NODE_B_PORT", "COM6")
+# Leave the serial ports unset until the host detects them; never assume Windows COM ports.
+NODE_A_PORT         = os.environ.get("ORBIT_NODE_A_PORT")
+NODE_B_PORT         = os.environ.get("ORBIT_NODE_B_PORT")
 NODE_B_NETWORK_PORT = int(os.environ.get("ORBIT_NODE_B_NETWORK_PORT", "9001"))
 SERIAL_BAUD         = int(os.environ.get("ORBIT_SERIAL_BAUD", "115200"))
 API_PORT            = int(os.environ.get("ORBIT_API_PORT", "8000"))
+
+# Live device lifecycle. The API shows devices heard recently; the pipeline
+# removes older registry/database rows so randomized probe MACs cannot build up.
+DEVICE_ACTIVE_WINDOW_S = int(os.environ.get("ORBIT_DEVICE_ACTIVE_WINDOW_S", "300"))
+DEVICE_RETENTION_S     = int(os.environ.get("ORBIT_DEVICE_RETENTION_S", "900"))
+NODE_OFFLINE_AFTER_S   = int(os.environ.get("ORBIT_NODE_OFFLINE_AFTER_S", "5"))
 
 # ---------------------------------------------------------------------------
 # Detection engine

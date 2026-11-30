@@ -9,8 +9,7 @@ present two BSSIDs (2.4 GHz + 5 GHz) for the same network name.
 Flagging either of those would be a false positive on every home router,
 so we store a list, not a single BSSID per SSID.
 
-For midsem: entries are hardcoded here. After midsem, Kuldeep's API
-adds a POST /whitelist endpoint that calls add_trusted() at runtime.
+Production entries are loaded from SQLite and managed through the API.
 """
 
 from __future__ import annotations
@@ -66,16 +65,15 @@ class Whitelist:
 
 
 # ------------------------------------------------------------------
-# Default whitelist for midsem — hardcoded from ap_world.py
+# Empty-by-default whitelist; deterministic data is opt-in for mock mode.
 # ------------------------------------------------------------------
 
-def build_default_whitelist() -> Whitelist:
+def build_default_whitelist(include_mock: bool = False) -> Whitelist:
     """
-    Returns a Whitelist pre-loaded with the trusted AP from the mock scenario.
-    This is the only thing that changes when we move from mock to real hardware —
-    the real trusted AP's SSID and BSSID get added here instead.
+    Return an empty live whitelist, or the explicit mock fixture when requested.
     """
     wl = Whitelist()
-    # From ap_world.py: TRUSTED_AP
-    wl.add_trusted("HomeNet-5G", "AA:BB:CC:00:11:22")
+    if include_mock:
+        # Deterministic fixture used only by mock mode and direct detector tests.
+        wl.add_trusted("HomeNet-5G", "AA:BB:CC:00:11:22")
     return wl

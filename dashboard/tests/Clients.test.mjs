@@ -20,7 +20,7 @@ const text = load('../src/lib/clientGroupingText.ts', {});
 function render(data) {
   let state = 0;
   const hooks = { ...React, useEffect: () => {}, useState: () => [[data, '', false][state++], () => {}] };
-  const Clients = load('../src/components/Clients.tsx', { react: hooks, '../lib/clientGroupingText': text }).default;
+  const Clients = load('../src/components/Clients.tsx', { react: hooks, '../lib/clientGroupingText': text, '../lib/api': {} }).default;
   return renderToStaticMarkup(React.createElement(Clients));
 }
 const base = { observed_addresses: 1, estimated_devices: { lower: 1, upper: 1 }, identities: [], groups: [], classes: [],

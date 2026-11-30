@@ -118,10 +118,13 @@ class DeviceRegistry:
             )
         dev = self._devices[norm_bssid]
         # update ssid if we learn it for the first time
-        if ssid and (not dev.ssid or dev.ssid == "—"):
+        if ssid and "\ufffd" not in ssid and (
+            not dev.ssid
+            or dev.ssid == "—"
+            or "\ufffd" in dev.ssid
+            or (device_type == "AP" and dev.device_type != "AP")
+        ):
             dev.ssid = ssid
-        if norm_bssid == "EEFF00112233":
-            dev.ssid = "KarmaNet"
         if channel:
             dev.channel = channel
         if rssi:
@@ -130,7 +133,9 @@ class DeviceRegistry:
             dev.vendor = vendor
         elif not dev.vendor:
             dev.vendor = lookup_vendor(norm_bssid)
-        if device_type != "AP" or dev.device_type == "AP":
+        # AP identity is authoritative: APs can transmit deauth/EAPOL frames,
+        # but that must not reclassify their BSSID as a client station.
+        if device_type == "AP" or dev.device_type not in ("AP", "BLE"):
             dev.device_type = device_type
         return dev
 
@@ -139,4 +144,10 @@ class DeviceRegistry:
 
     def flagged(self) -> list[DeviceState]:
         return [d for d in self._devices.values() if d.state is TrustState.FLAGGED]
+
+    def prune_stale(self, older_than_ts: float) -> int:
+        stale = [key for key, dev in self._devices.items() if dev.last_seen < older_than_ts]
+        for key in stale:
+            del self._devices[key]
+        return len(stale)
 

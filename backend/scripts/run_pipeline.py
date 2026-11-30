@@ -4,13 +4,14 @@ ORBIT — full pipeline runner.
 
 Modes:
   mock (default)   — mock sniffer → ingestion → detection → console + API
-  hardware         — serial (Node A) + network (Node B) → detection → API
+  hardware         — two local serial nodes, or Node A serial + Node B network → detection → API
 
 Usage:
     cd backend
     python -m scripts.run_pipeline                    # mock, console only
     python -m scripts.run_pipeline --api              # mock + FastAPI on :8000
-    python -m scripts.run_pipeline --mode hardware --api   # real hardware + API
+    python -m scripts.run_pipeline --mode hardware --node-a-port /dev/ttyUSB0 \
+        --node-b-port /dev/ttyUSB1 --api
 
 Options:
     --evil-twin-at N   seconds before evil twin goes live (default 10)
@@ -19,6 +20,8 @@ Options:
     --api              also start uvicorn on port 8000
     --port N           API port (default 8000)
     --mode {mock,hardware}
+    --node-a-port PATH
+    --node-b-port PATH   use local USB for Node B; omit for network forwarder
 """
 
 from __future__ import annotations
@@ -39,6 +42,15 @@ from orbit.detection.engine import DetectionEngine
 from orbit.detection.whitelist import build_default_whitelist
 from orbit.storage.db import get_conn, init_db
 from orbit.storage import queries as q
+from orbit.config.settings import (
+    DEVICE_ACTIVE_WINDOW_S,
+    DEVICE_RETENTION_S,
+    NODE_OFFLINE_AFTER_S,
+    NODE_A_PORT,
+    NODE_B_PORT,
+    NODE_B_NETWORK_PORT,
+    SERIAL_BAUD,
+)
 
 
 def make_on_alert(loop: asyncio.AbstractEventLoop | None, pipeline_state=None):
@@ -114,6 +126,13 @@ def main() -> None:
                    help="also run the FastAPI server on --port")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--mode", choices=["mock", "hardware"], default="mock")
+    p.add_argument("--node-a-port", default=NODE_A_PORT,
+                   help="Node A serial port (or ORBIT_NODE_A_PORT)")
+    p.add_argument("--node-b-port", default=NODE_B_PORT,
+                   help="Node B serial port (or ORBIT_NODE_B_PORT); omit to use TCP")
+    p.add_argument("--node-b-network-port", type=int, default=NODE_B_NETWORK_PORT,
+                   help="TCP listen port when Node B is forwarded over the network")
+    p.add_argument("--serial-baud", type=int, default=SERIAL_BAUD)
     args = p.parse_args()
 
     print(f"[ORBIT] mode={args.mode}  speed={args.speed}x  evil-twin-at={args.evil_twin_at}s"
@@ -122,6 +141,9 @@ def main() -> None:
     print()
 
     init_db()
+    conn = get_conn()
+    wl = build_default_whitelist(include_mock=args.mode == "mock")
+    q.load_whitelist_into_memory(conn, wl)
 
     # --- frame sources ---
     if args.mode == "mock":
@@ -144,13 +166,22 @@ def main() -> None:
             ),
         ]
     else:
-        # hardware mode — SerialFrameSource + NetworkFrameSource
+        # Hardware mode supports both boards on this laptop, with the original
+        # Node B network-forwarder topology retained as a fallback.
         from orbit.ingestion.frame_source import SerialFrameSource, NetworkFrameSource
-        node_a_port = input("Node A serial port (e.g. COM3 or /dev/ttyUSB0): ").strip()
-        sources = [
-            SerialFrameSource(node_id="A", port=node_a_port),
-            NetworkFrameSource(node_id="B", host="0.0.0.0", port=9001),
-        ]
+        if not args.node_a_port:
+            p.error("hardware mode requires --node-a-port or ORBIT_NODE_A_PORT")
+        sources = [SerialFrameSource(
+            node_id="A", port=args.node_a_port, baud=args.serial_baud,
+        )]
+        if args.node_b_port:
+            sources.append(SerialFrameSource(
+                node_id="B", port=args.node_b_port, baud=args.serial_baud,
+            ))
+        else:
+            sources.append(NetworkFrameSource(
+                node_id="B", host="0.0.0.0", port=args.node_b_network_port,
+            ))
 
     # --- shared queue ---
     queue = IngestionQueue(maxsize=2000)
@@ -167,9 +198,6 @@ def main() -> None:
         app.state.pipeline = pipeline_state
 
         # load persisted whitelist
-        conn = get_conn()
-        wl = build_default_whitelist()
-        q.load_whitelist_into_memory(conn, wl)
         pipeline_state.whitelist = wl
 
         # run uvicorn in its own thread with its own event loop
@@ -192,7 +220,7 @@ def main() -> None:
 
     # --- detection engine ---
     engine = DetectionEngine(
-        whitelist=getattr(pipeline_state, "whitelist", None),
+        whitelist=wl,
         on_alert=make_on_alert(api_loop, pipeline_state) if args.api else None,
     )
     if pipeline_state:
@@ -210,6 +238,8 @@ def main() -> None:
             time.sleep(2.0)
             try:
                 conn = get_conn()
+                engine.registry.prune_stale(time.time() - DEVICE_RETENTION_S)
+                q.prune_stale_devices(conn, DEVICE_RETENTION_S)
                 for dev in engine.registry.all_devices():
                     q.upsert_device(
                         conn,
@@ -223,7 +253,9 @@ def main() -> None:
                     )
                 if pipeline_state and api_loop:
                     from orbit.api.main import _push_device
-                    device_rows = q.get_all_devices(conn)
+                    device_rows = q.get_all_devices(
+                        conn, active_within_s=DEVICE_ACTIVE_WINDOW_S,
+                    )
                     for row in device_rows:
                         asyncio.run_coroutine_threadsafe(_push_device(row), api_loop)
                 # update node statuses from readers
@@ -238,9 +270,14 @@ def main() -> None:
                         _last_frame_counts[nid] = current
                         for _ in range(new_frames):
                             pipeline_state.record_frame(nid)
-                        # mark LIVE if the reader is alive
-                        if reader.is_alive():
-                            pipeline_state.node_status[nid]["status"] = "LIVE"
+                        last_frame_ts = pipeline_state.node_status[nid]["last_frame_ts"]
+                        is_recent = (
+                            last_frame_ts is not None
+                            and time.time() - last_frame_ts <= NODE_OFFLINE_AFTER_S
+                        )
+                        pipeline_state.node_status[nid]["status"] = (
+                            "LIVE" if reader.is_alive() and is_recent else "OFFLINE"
+                        )
                         if api_loop:
                             from orbit.api.main import _push_node_status
                             asyncio.run_coroutine_threadsafe(
@@ -273,10 +310,13 @@ def main() -> None:
     print(f"\n[ORBIT] Shutting down.")
     for r in readers:
         r.stop()
-    time.sleep(0.5)
+    for r in readers:
+        r.join(timeout=2.0)
     print(f"[ORBIT] Queue depth at shutdown : {queue.qsize()}")
     print(f"[ORBIT] Dropped frames          : {queue.dropped_count}")
     print(f"[ORBIT] Malformed frames        : {queue.malformed_count}")
+    for reader in readers:
+        print(f"[ORBIT] Node {reader.source.node_id} frames read : {reader.frames_read}")
 
 
 if __name__ == "__main__":

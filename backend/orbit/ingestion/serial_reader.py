@@ -69,14 +69,14 @@ class NodeReaderThread(threading.Thread):
         super().__init__(daemon=True, name=f"orbit-reader-{source.node_id}")
         self.source = source
         self.sink = sink
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self.frames_read: int = 0  # incremented per successfully enqueued frame
 
     def run(self) -> None:
         logger.info("reader thread started for node %s", self.source.node_id)
         try:
             for line in self.source.lines():
-                if self._stop.is_set():
+                if self._stop_event.is_set():
                     break
                 recv_ts = time.time()  # laptop-side receipt timestamp — see module docstring
                 envelope = self._parse_line(line)
@@ -94,7 +94,8 @@ class NodeReaderThread(threading.Thread):
                     from orbit.client_grouping.runtime import deliver
                     deliver(self.sink, IngestedFrame(envelope, recv_ts, self.source.node_id))
         except Exception:
-            logger.exception("reader thread for node %s crashed", self.source.node_id)
+            if not self._stop_event.is_set():
+                logger.exception("reader thread for node %s crashed", self.source.node_id)
 
     def _parse_line(self, line: str) -> Optional[dict]:
         line = line.strip()
@@ -121,7 +122,7 @@ class NodeReaderThread(threading.Thread):
         return envelope
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         self.source.close()
 
 

@@ -53,11 +53,33 @@ def upsert_device(
     conn.commit()
 
 
-def get_all_devices(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        "SELECT * FROM devices ORDER BY last_seen DESC"
-    ).fetchall()
+def get_all_devices(
+    conn: sqlite3.Connection,
+    active_within_s: float | None = None,
+    now: float | None = None,
+) -> list[dict]:
+    if active_within_s is None:
+        rows = conn.execute(
+            "SELECT * FROM devices ORDER BY last_seen DESC"
+        ).fetchall()
+    else:
+        cutoff = (now if now is not None else time.time()) - active_within_s
+        rows = conn.execute(
+            "SELECT * FROM devices WHERE last_seen >= ? ORDER BY last_seen DESC",
+            (cutoff,),
+        ).fetchall()
     return [dict(r) for r in rows]
+
+
+def prune_stale_devices(
+    conn: sqlite3.Connection,
+    older_than_s: float,
+    now: float | None = None,
+) -> int:
+    cutoff = (now if now is not None else time.time()) - older_than_s
+    cur = conn.execute("DELETE FROM devices WHERE last_seen < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
 
 
 def get_device(conn: sqlite3.Connection, mac: str) -> dict | None:

@@ -38,7 +38,8 @@ void loop() {
   }
 
   orbit_frame_event_t ev;
-  while (orbit_sniffer_poll(ev)) {
+  // Recheck the hop deadline even when incoming frames keep the queue full.
+  while (millis() - s_last_hop_ms < kDwellMs && orbit_sniffer_poll(ev)) {
     orbit_sniffer_emit(ev);
   }
 }

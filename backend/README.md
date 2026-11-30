@@ -37,12 +37,26 @@ The backend processes incoming 802.11 and BLE frames from dual ESP32 nodes (or t
 python -m scripts.run_pipeline --mode mock --api --port 8000 --speed 5.0
 ```
 
+### Two Local ESP32 Nodes:
+
+```bash
+python -m scripts.run_pipeline --mode hardware \
+  --node-a-port /dev/ttyUSB0 \
+  --node-b-port /dev/ttyUSB1 \
+  --api --duration 0
+```
+
+Omit `--node-b-port` to retain the remote Node B TCP-forwarder topology. Ports can also be supplied with `ORBIT_NODE_A_PORT` and `ORBIT_NODE_B_PORT`.
+
 ### Options:
 - `--mode {mock,hardware}`: Switch between simulated RF environment and live ESP32 serial readers.
 - `--api`: Starts the FastAPI server and WebSocket manager on `--port` (default: 8000).
 - `--evil-twin-at N`: Starts evil twin attack after N seconds (default: 10.0s).
 - `--speed N`: Simulation speed multiplier (default: 5.0x).
 - `--duration N`: Runtime in seconds (0 = run forever).
+- `--node-a-port PATH`: Local Node A serial device in hardware mode.
+- `--node-b-port PATH`: Local Node B serial device; omit to listen for the network forwarder.
+- `--serial-baud N`: Serial speed for both local boards (default 115200).
 
 ---
 

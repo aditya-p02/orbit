@@ -13,9 +13,17 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def preload(directory):
+    # API imports can precede test fixtures: isolate storage before any DB module loads.
+    if "orbit.storage.db" in sys.modules:
+        raise RuntimeError("Baseline preload requires a fresh process for database isolation")
+    storage = tempfile.TemporaryDirectory(prefix="orbit-regression-")
+    import atexit
+    atexit.register(storage.cleanup)
+    os.environ["ORBIT_DB_PATH"] = str(Path(storage.name) / "orbit.db")
     for module, name in [("orbit.ingestion.serial_reader", "serial_reader.py"), ("orbit.api.main", "api_main.py")]:
         spec = importlib.util.spec_from_file_location(module, Path(directory) / name)
         loaded = importlib.util.module_from_spec(spec)

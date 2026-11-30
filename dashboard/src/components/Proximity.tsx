@@ -1,1049 +1,533 @@
-import { useState, useEffect } from 'react';
-import { api } from '../lib/api';
-import type { Device } from '../lib/api';
-import { devices as mockDevices } from '../data/mockData';
+import { useEffect, useMemo, useState } from 'react';
+import { api, fetchWithAuth } from '../lib/api';
+import type { HeatmapEstimate, HeatmapResponse, HeatmapReading } from '../lib/api';
+import { groupTitle } from '../lib/clientGroupingText';
 
-const stateColors: Record<string, { main: string; bg: string; border: string; glow: string; text: string }> = {
-  FLAGGED: {
-    main: '#EF4444',
-    bg: 'rgba(239, 68, 68, 0.14)',
-    border: 'rgba(239, 68, 68, 0.45)',
-    glow: 'rgba(239, 68, 68, 0.45)',
-    text: '#EF4444',
-  },
-  SUSPICIOUS: {
-    main: '#F59E0B',
-    bg: 'rgba(245, 158, 11, 0.14)',
-    border: 'rgba(245, 158, 11, 0.45)',
-    glow: 'rgba(245, 158, 11, 0.35)',
-    text: '#F59E0B',
-  },
-  WATCHING: {
-    main: '#EAB308',
-    bg: 'rgba(234, 179, 8, 0.14)',
-    border: 'rgba(234, 179, 8, 0.4)',
-    glow: 'rgba(234, 179, 8, 0.25)',
-    text: '#EAB308',
-  },
-  UNKNOWN: {
-    main: '#94A3B8',
-    bg: 'rgba(148, 163, 184, 0.1)',
-    border: 'rgba(148, 163, 184, 0.3)',
-    glow: 'rgba(148, 163, 184, 0.15)',
-    text: '#94A3B8',
-  },
-};
+type DeviceState = 'FLAGGED' | 'SUSPICIOUS' | 'WATCHING' | 'UNKNOWN';
+type DeviceFilter = 'ALL' | 'AP' | 'CLIENT' | 'THREATS';
 
-interface SpatialDevice {
+interface SignalDevice {
   id: string;
   bssid: string;
+  label: string;
   ssid: string;
-  state: 'FLAGGED' | 'SUSPICIOUS' | 'WATCHING' | 'UNKNOWN';
+  type: string;
+  state: DeviceState;
   score: number;
-  x: number; // in pixels on 800x520 canvas
-  y: number; // in pixels on 800x520 canvas
-  rssiA: number;
-  rssiB: number;
-  distanceA: number;
-  distanceB: number;
-  zone: string;
-  confidence: number;
+  rssi: number;
+  channel: number;
   vendor: string;
+  lastSeen: number;
+  randomized: boolean;
+  estimate?: HeatmapEstimate;
+  reading?: HeatmapReading;
+  addresses?: string[];
 }
 
-function rssiToDistance(rssi: number): number {
-  const p0 = -40;
-  const n = 2.8;
-  const dist = Math.pow(10, (p0 - rssi) / (10 * n));
-  return Math.min(10.5, Math.max(0.8, parseFloat(dist.toFixed(1))));
+interface ClientGroup { id: string; label: string; addresses: string[] }
+
+export function visibleDevices(devices: SignalDevice[], groups: ClientGroup[]): SignalDevice[] {
+  const shown = devices.filter(device => device.type === 'AP' && device.ssid.trim() && !device.ssid.includes('\uFFFD'));
+  for (const group of groups) {
+    if (!['possible', 'probable'].includes(group.label) || group.addresses.length < 2) continue;
+    const addresses = group.addresses.map(normalizeMac);
+    const members = devices.filter(device => device.type === 'CLIENT' && addresses.includes(device.id));
+    if (!members.length) continue;
+    const latest = members.reduce((a, b) => b.lastSeen > a.lastSeen ? b : a);
+    const highest = members.reduce((a, b) => b.score > a.score ? b : a);
+    shown.push({ ...latest, label: `${groupTitle(group.label)} (${addresses.length} addresses)`,
+      addresses, state: highest.state, score: highest.score });
+  }
+  return shown;
 }
 
-// Well-spaced coordinates on 800x520 canvas to eliminate line/node overlap
-function getDeviceCoordinates(bssid: string, ssid: string, score: number, index: number): { x: number; y: number; rssiA: number; rssiB: number; zone: string; confidence: number } {
-  const normSsid = (ssid || '').toLowerCase().trim();
-  const normBssid = (bssid || '').toUpperCase().replace(/[:-]/g, '');
+interface NodeStatus {
+  id: string;
+  status: string;
+  fps: number;
+}
 
-  // 1. Flagged Evil Twin AP (Score >= 70 or rogue HomeNet)
-  if (normBssid === 'AABBCC001199' || (normSsid.includes('homenet') && score >= 70)) {
-    return {
-      x: 400,
-      y: 190,
-      rssiA: -44,
-      rssiB: -56,
-      zone: 'College Campus (Central Lab Sector)',
-      confidence: 0.94,
-    };
-  }
+const stateStyle: Record<DeviceState, { dot: string; text: string; badge: string }> = {
+  FLAGGED: { dot: '#EF4444', text: 'Flagged', badge: 'text-status-flagged bg-status-flagged-bg border-status-flagged/20' },
+  SUSPICIOUS: { dot: '#F59E0B', text: 'Suspicious', badge: 'text-status-suspicious bg-status-suspicious-bg border-status-suspicious/20' },
+  WATCHING: { dot: '#EAB308', text: 'Watching', badge: 'text-status-watching bg-status-watching-bg border-status-watching/20' },
+  UNKNOWN: { dot: '#38BDF8', text: 'Observed', badge: 'text-muted-foreground bg-muted border-border' },
+};
 
-  // 2. Trusted AP (Baseline)
-  if (normBssid === 'AABBCC001122' || (normSsid.includes('homenet') && score === 0)) {
-    return {
-      x: 200,
-      y: 160,
-      rssiA: -38,
-      rssiB: -62,
-      zone: 'College Campus (Admin Main AP Hub)',
-      confidence: 0.96,
-    };
-  }
+// shortcut: this session measured a 2m by 1m area, store layout with the grid before using another layout.
+function distanceToNode(estimate: HeatmapEstimate, node: 'A' | 'B'): string {
+  return `~${Math.hypot((estimate.x - (node === 'A' ? 0 : 1)) * 2, estimate.y).toFixed(1)} m`;
+}
 
-  // 3. BLE Tracking Beacon
-  if (normBssid.startsWith('EE11') || normSsid.includes('ble')) {
-    return {
-      x: 430,
-      y: 130,
-      rssiA: -54,
-      rssiB: -60,
-      zone: 'College Campus (Attacker Approach Vector)',
-      confidence: 0.89,
-    };
-  }
-
-  // 4. Client Station (Probing/Target)
-  if (normBssid.startsWith('1234') || normSsid.includes('client') || normSsid.includes('station')) {
-    return {
-      x: 320,
-      y: 270,
-      rssiA: -50,
-      rssiB: -58,
-      zone: 'College Campus (Student Common Area)',
-      confidence: 0.91,
-    };
-  }
-
-  // 5. Rogue Karma AP
-  if (normBssid === 'EEFF00112233' || normSsid.includes('karma') || normSsid.includes('hidden') || normSsid === '' || normSsid === '—') {
-    return {
-      x: 240,
-      y: 380,
-      rssiA: -68,
-      rssiB: -72,
-      zone: 'College Campus (South-West Quad)',
-      confidence: 0.84,
-    };
-  }
-  
-  // 6. Normal public APs
-  if (normBssid === 'DEADBEEF0001' || normSsid.includes('cafe') || normSsid.includes('free_cafe')) {
-    return {
-      x: 610,
-      y: 140,
-      rssiA: -72,
-      rssiB: -64,
-      zone: 'College Campus (North-East Perimeter)',
-      confidence: 0.75,
-    };
-  }
-  
-  // 7. Mobile hotspot device
-  if (normBssid === '50C7BF112233' || normSsid.includes('android') || normSsid.includes('hotspot')) {
-    return {
-      x: 460,
-      y: 410,
-      rssiA: -74,
-      rssiB: -58,
-      zone: 'College Campus (South Central Hall)',
-      confidence: 0.88,
-    };
-  }
-  
-  // 8. Office / Mesh device
-  if (normBssid === 'CCDDEE003344' || normSsid.includes('netgear') || normSsid.includes('office')) {
-    return {
-      x: 600,
-      y: 280,
-      rssiA: -78,
-      rssiB: -50,
-      zone: 'College Campus (East Computer Lab)',
-      confidence: 0.86,
-    };
-  }
-  
-  // 9. Distributed Fallback layout for any other device
-  const fixedLayout = [
-    { x: 260, y: 230, rA: -52, rB: -74, z: 'North-West Corridor' },
-    { x: 490, y: 310, rA: -65, rB: -59, z: 'Main Auditorium' },
-    { x: 330, y: 150, rA: -45, rB: -78, z: 'North Perimeter' },
-    { x: 560, y: 390, rA: -70, rB: -52, z: 'South-East Zone' },
-  ];
-  const c = fixedLayout[index % fixedLayout.length];
-  return {
-    x: c.x,
-    y: c.y,
-    rssiA: c.rA,
-    rssiB: c.rB,
-    zone: `College Campus (${c.z})`,
-    confidence: 0.7,
+function positionText(device: SignalDevice): string {
+  if (device.estimate) return 'Estimated from calibration';
+  const reasons = {
+    outside_calibration: 'Outside sampled signal range — measure a calibration point here',
+    waiting_for_nodes: 'Waiting for readings less than 5 seconds old from both nodes',
+    not_calibrated: 'Calibration needed',
+    uncalibrated_device: 'This device has not been calibrated',
+    estimated: 'No current position available',
   };
+  return device.reading ? reasons[device.reading.position_status] : 'No calibrated position available';
+}
+
+function normalizeMac(value: unknown): string {
+  return String(value || '').toUpperCase().replace(/[:-]/g, '');
+}
+
+function formatMac(value: unknown): string {
+  const normalized = normalizeMac(value);
+  return normalized.length === 12 ? normalized.match(/.{2}/g)?.join(':') || normalized : normalized || '—';
+}
+
+function isRandomizedClient(mac: string, type: string): boolean {
+  const firstOctet = Number.parseInt(normalizeMac(mac).slice(0, 2), 16);
+  return type === 'CLIENT' && Number.isFinite(firstOctet) && (firstOctet & 0x02) !== 0;
+}
+
+function deviceLabel(raw: any, mac: string, type: string): string {
+  const supplied = String(raw.ssid || '').trim();
+  const suffix = formatMac(mac).split(':').slice(-3).join(':');
+  if (type === 'CLIENT' && (!supplied || supplied === 'Client Station')) return `Client · ${suffix}`;
+  if (supplied.includes('\uFFFD')) return `Unreadable SSID · ${suffix}`;
+  return supplied || (type === 'AP' ? `Hidden AP · ${suffix}` : `${type || 'Device'} · ${suffix}`);
+}
+
+function ageLabel(timestamp: number): string {
+  if (!timestamp) return 'Unknown';
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - timestamp));
+  return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ago`;
+}
+
+function SignalMap({ devices, activeId, onSelect }: {
+  devices: SignalDevice[]; activeId?: string; onSelect: (device: SignalDevice) => void;
+}) {
+  const sx = (rssi: number) => 90 + ((rssi + 127) / 127) * 560;
+  const sy = (rssi: number) => 380 - ((rssi + 127) / 127) * 310;
+  const valid = (rssi: number | null | undefined): rssi is number =>
+    rssi != null && Number.isFinite(rssi) && rssi >= -127 && rssi <= 0;
+  return (
+    <div className="bg-slate-950 overflow-x-auto">
+      <svg viewBox="0 0 800 555" className="block w-full min-w-[560px]" role="group" aria-label="Named networks and grouped-client signal map. Axes show RSSI in dBm, not physical positions or distances.">
+        <text x="90" y="30" fill="#E2E8F0" fontSize="15" fontWeight="600">Named networks & client groups</text>
+        <text x="90" y="49" fill="#94A3B8" fontSize="11">Stronger at A → · stronger at B ↑ · equal signal readings overlap</text>
+        <rect x="90" y="70" width="560" height="310" fill="none" stroke="#475569" />
+        {[-120, -90, -60, -30, 0].map(value => (
+          <g key={value}>
+            <line x1={sx(value)} y1="70" x2={sx(value)} y2="380" stroke="#1E293B" />
+            <line x1="90" y1={sy(value)} x2="650" y2={sy(value)} stroke="#1E293B" />
+            <text x={sx(value)} y="398" fill="#94A3B8" fontSize="10" textAnchor="middle">{value}</text>
+            <text x="78" y={sy(value) + 4} fill="#94A3B8" fontSize="10" textAnchor="end">{value}</text>
+          </g>
+        ))}
+        <text x="370" y="420" fill="#CBD5E1" fontSize="12" textAnchor="middle">Node A signal (dBm)</text>
+        <text x="25" y="225" fill="#CBD5E1" fontSize="12" textAnchor="middle" transform="rotate(-90 25 225)">Node B signal (dBm)</text>
+        <text x="720" y="49" fill="#94A3B8" fontSize="11" textAnchor="middle">B only</text>
+        <rect x="705" y="70" width="30" height="310" rx="8" fill="#0F172A" />
+        <text x="90" y="443" fill="#94A3B8" fontSize="11">A only · horizontal position shows its RSSI</text>
+        <rect x="90" y="450" width="560" height="30" rx="8" fill="#0F172A" />
+        <text x="90" y="501" fill="#94A3B8" fontSize="11">Latest signal · sensor detail unavailable</text>
+        <rect x="90" y="508" width="560" height="30" rx="8" fill="#0F172A" />
+        <text x="720" y="501" fill="#94A3B8" fontSize="10" textAnchor="middle">No RSSI</text>
+        {devices.map(device => {
+          const a = device.reading?.rssi_a;
+          const b = device.reading?.rssi_b;
+          let x: number, y: number, source: string;
+          if (valid(a) && valid(b)) { x = sx(a); y = sy(b); source = 'Both nodes'; }
+          else if (valid(a)) { x = sx(a); y = 465; source = 'Node A only'; }
+          else if (valid(b)) { x = 720; y = sy(b); source = 'Node B only'; }
+          else if (valid(device.rssi)) { x = sx(device.rssi); y = 523; source = 'Latest reported signal'; }
+          else { x = 720; y = 523; source = 'No signal level reported'; }
+          const color = stateStyle[device.state].dot;
+          const selected = device.id === activeId;
+          return (
+            <g key={device.id} role="button" tabIndex={0} aria-label={`Signal ${device.label}, ${source}, ${stateStyle[device.state].text}`} onClick={() => onSelect(device)} onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(device); }
+            }} className="cursor-pointer focus:outline focus:outline-2 focus:outline-white">
+              <title>{`${device.label} · ${device.bssid} · ${source}; A: ${a ?? 'unseen'} dBm, B: ${b ?? 'unseen'} dBm. Select the device list to inspect overlapping signals.`}</title>
+              <circle cx={x} cy={y} r={selected ? 17 : 10} fill={color} opacity="0.18" />
+              <circle cx={x} cy={y} r={selected ? 7 : 4} fill={color} stroke={selected ? 'white' : '#020617'} strokeWidth="1.5" />
+              {selected && <text x={x} y={y - 22} fill="#E2E8F0" fontSize="11" textAnchor="middle" stroke="#020617" strokeWidth="3" paintOrder="stroke">{device.label}</text>}
+            </g>
+          );
+        })}
+        {devices.length === 0 && <text x="370" y="225" fill="#94A3B8" textAnchor="middle" fontSize="14">No recent signals match this filter.</text>}
+      </svg>
+    </div>
+  );
 }
 
 export default function Proximity({
   selectedDevice,
   onSelectDevice,
+  clientGroupingEnabled = false,
 }: {
   selectedDevice: string | null;
   onSelectDevice: (id: string) => void;
+  clientGroupingEnabled?: boolean;
 }) {
-  const [spatialDevices, setSpatialDevices] = useState<SpatialDevice[]>([]);
-  const [activeTargetId, setActiveTargetId] = useState<string | null>(selectedDevice);
-  const [showGrid, setShowGrid] = useState(true);
-  const [showHeatmap, setShowHeatmap] = useState(true);
-  const [showContours, setShowContours] = useState(true);
-  const [showBeams, setShowBeams] = useState(true);
-  const [deviceFilter, setDeviceFilter] = useState<'ALL' | 'THREATS' | 'FLAGGED'>('ALL');
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [devices, setDevices] = useState<SignalDevice[]>([]);
+  const [heatmap, setHeatmap] = useState<HeatmapResponse>({ estimates: [], calibrated: false, grid_points: 0 });
+  const [nodes, setNodes] = useState<NodeStatus[]>([]);
+  const [filter, setFilter] = useState<DeviceFilter>('ALL');
+  const [activeId, setActiveId] = useState<string | null>(selectedDevice);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [mapMode, setMapMode] = useState<'signal' | 'position'>('signal');
 
   useEffect(() => {
-    if (selectedDevice) {
-      setActiveTargetId(selectedDevice);
-    }
+    if (selectedDevice) setActiveId(normalizeMac(selectedDevice));
   }, [selectedDevice]);
 
   useEffect(() => {
-    const loadData = async () => {
+    const load = async () => {
       try {
-        const data = await api.getDevices();
-        const list: Device[] = Array.isArray(data) && data.length > 0 ? data : (mockDevices as any);
+        const [rawDevices, rawHeatmap, health, grouping] = await Promise.all([
+          api.getDevices(),
+          api.getHeatmap(),
+          api.getHealth(),
+          clientGroupingEnabled ? fetchWithAuth('/api/client-groups') : Promise.resolve({ groups: [] }),
+        ]);
+        if (!Array.isArray(rawDevices)) throw new Error('Invalid device response from backend');
+        if (!Array.isArray(grouping?.groups)) throw new Error('Unable to load client groups');
 
+        const nextHeatmap: HeatmapResponse = {
+          estimates: Array.isArray(rawHeatmap?.estimates) ? rawHeatmap.estimates : [],
+          calibrated: Boolean(rawHeatmap?.calibrated),
+          grid_points: Number(rawHeatmap?.grid_points || 0),
+          readings: Array.isArray(rawHeatmap?.readings) ? rawHeatmap.readings : [],
+        };
+        const estimateByMac = new Map(
+          nextHeatmap.estimates.map(estimate => [normalizeMac(estimate.bssid), estimate]),
+        );
+        const readingByMac = new Map(nextHeatmap.readings!.map(reading => [normalizeMac(reading.bssid), reading]));
         const seen = new Set<string>();
-        const uniqueList: any[] = [];
-        for (const item of list) {
-          const key = String(item.mac || item.bssid || item.id || '').toUpperCase().replace(/[:-]/g, '');
-          if (!seen.has(key)) {
-            seen.add(key);
-            uniqueList.push(item);
-          }
-        }
-
-        const mapped: SpatialDevice[] = uniqueList.map((d: any, idx: number) => {
-          let stateStr = (d.state || 'UNKNOWN').toUpperCase() as SpatialDevice['state'];
-          const devBssid = String(d.mac || d.bssid || d.id || `bssid-${idx}`);
-          const normBssid = devBssid.toUpperCase().replace(/[:-]/g, '');
-          if (normBssid.startsWith('EE11') || (d.ssid || '').toLowerCase().includes('ble')) {
-            stateStr = 'WATCHING';
-          }
-          const normState = ['FLAGGED', 'SUSPICIOUS', 'WATCHING', 'UNKNOWN'].includes(stateStr)
-            ? stateStr
+        const mapped: SignalDevice[] = [];
+        for (const raw of rawDevices) {
+          const id = normalizeMac(raw.mac || raw.bssid || raw.id);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const type = String(raw.device_type || raw.deviceType || 'UNKNOWN').toUpperCase();
+          const stateValue = String(raw.state || 'UNKNOWN').toUpperCase();
+          const state: DeviceState = ['FLAGGED', 'SUSPICIOUS', 'WATCHING'].includes(stateValue)
+            ? stateValue as DeviceState
             : 'UNKNOWN';
-          const score = d.score || (normState === 'WATCHING' ? 20 : 0);
-          const devId = String(d.id || d.mac || d.bssid || `dev-${idx}`);
-          let devSsid = String(d.ssid || 'Hidden Network');
-          if (normBssid === 'AABBCC001199') devSsid = 'HomeNet-5G [Rogue Clone]';
-          else if (normBssid === 'AABBCC001122') devSsid = 'HomeNet-5G [Base AP]';
-
-          const pos = getDeviceCoordinates(devBssid, devSsid, score, idx);
-
-          return {
-            id: devId,
-            bssid: devBssid,
-            ssid: devSsid,
-            state: normState,
-            score,
-            x: pos.x,
-            y: pos.y,
-            rssiA: pos.rssiA,
-            rssiB: pos.rssiB,
-            distanceA: rssiToDistance(pos.rssiA),
-            distanceB: rssiToDistance(pos.rssiB),
-            zone: pos.zone,
-            confidence: pos.confidence,
-            vendor: d.vendor || 'Unknown Hardware',
-          };
-        });
-
-        setSpatialDevices(mapped);
-      } catch {
-        const seen = new Set<string>();
-        const uniqueList: any[] = [];
-        for (const item of (mockDevices as any)) {
-          const key = String(item.mac || item.bssid || item.id || '').toUpperCase().replace(/[:-]/g, '');
-          if (!seen.has(key)) {
-            seen.add(key);
-            uniqueList.push(item);
-          }
+          const bssid = formatMac(id);
+          mapped.push({
+            id,
+            bssid,
+            label: deviceLabel(raw, id, type),
+            ssid: String(raw.ssid || '').trim(),
+            type,
+            state,
+            score: Number(raw.score || 0),
+            rssi: Number(raw.rssi ?? -100),
+            channel: Number(raw.channel || 0),
+            vendor: String(raw.vendor || 'Unknown hardware'),
+            lastSeen: Number(raw.last_seen || 0),
+            randomized: isRandomizedClient(id, type),
+            estimate: estimateByMac.get(id),
+            reading: readingByMac.get(id),
+          });
         }
-
-        const mapped: SpatialDevice[] = uniqueList.map((d: any, idx: number) => {
-          let stateStr = (d.state || 'UNKNOWN').toUpperCase() as SpatialDevice['state'];
-          const devBssid = String(d.mac || d.bssid || d.id || `bssid-${idx}`);
-          const normBssid = devBssid.toUpperCase().replace(/[:-]/g, '');
-          if (normBssid.startsWith('EE11') || (d.ssid || '').toLowerCase().includes('ble')) {
-            stateStr = 'WATCHING';
-          }
-          const normState = ['FLAGGED', 'SUSPICIOUS', 'WATCHING', 'UNKNOWN'].includes(stateStr)
-            ? stateStr
-            : 'UNKNOWN';
-          const score = d.score || (normState === 'WATCHING' ? 20 : 0);
-          const devId = String(d.id || d.mac || d.bssid || `dev-${idx}`);
-          let devSsid = String(d.ssid || 'Hidden Network');
-          if (normBssid === 'AABBCC001199') devSsid = 'HomeNet-5G [Rogue Clone]';
-          else if (normBssid === 'AABBCC001122') devSsid = 'HomeNet-5G [Base AP]';
-
-          const pos = getDeviceCoordinates(devBssid, devSsid, score, idx);
-          return {
-            id: devId,
-            bssid: devBssid,
-            ssid: devSsid,
-            state: normState,
-            score,
-            x: pos.x,
-            y: pos.y,
-            rssiA: pos.rssiA,
-            rssiB: pos.rssiB,
-            distanceA: rssiToDistance(pos.rssiA),
-            distanceB: rssiToDistance(pos.rssiB),
-            zone: pos.zone,
-            confidence: pos.confidence,
-            vendor: d.vendor || 'Unknown OUI',
-          };
-        });
-        setSpatialDevices(mapped);
+        mapped.sort((a, b) => Number(Boolean(b.estimate)) - Number(Boolean(a.estimate)) || b.rssi - a.rssi);
+        setDevices(visibleDevices(mapped, grouping.groups));
+        setHeatmap(nextHeatmap);
+        setNodes(Object.entries(health?.nodes || {}).map(([id, node]: [string, any]) => ({
+          id,
+          status: String(node.status || 'OFFLINE').toUpperCase(),
+          fps: Number(node.fps || 0),
+        })));
+        setError(null);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Unable to load location telemetry');
+      } finally {
+        setLoading(false);
       }
     };
+    load();
+    const poll = window.setInterval(load, 1000);
+    return () => window.clearInterval(poll);
+  }, [clientGroupingEnabled]);
 
-    loadData();
-  }, []);
+  const filtered = useMemo(() => devices.filter(device => {
+    if (filter === 'AP') return device.type === 'AP';
+    if (filter === 'CLIENT') return device.type === 'CLIENT';
+    if (filter === 'THREATS') return device.state === 'FLAGGED' || device.state === 'SUSPICIOUS';
+    return true;
+  }), [devices, filter]);
 
-  const handleSelectDevice = (id: string) => {
-    setActiveTargetId(id);
-    onSelectDevice?.(id);
+  const located = filtered.filter(device => device.estimate);
+  const active = filtered.find(device => device.id === normalizeMac(activeId) || device.addresses?.includes(normalizeMac(activeId))) || filtered[0];
+  const liveNodes = nodes.filter(node => node.status === 'LIVE').length;
+  const activeRssiA = active?.reading?.rssi_a ?? active?.estimate?.rssi_a;
+  const activeRssiB = active?.reading?.rssi_b ?? active?.estimate?.rssi_b;
+
+  const selectDevice = (device: SignalDevice) => {
+    setActiveId(device.id);
+    onSelectDevice(device.bssid);
   };
 
-  const activeSuspect = spatialDevices.find((d) => d.id === activeTargetId || d.bssid === activeTargetId || d.ssid === activeTargetId) 
-    || spatialDevices.find((d) => d.state === 'FLAGGED') 
-    || spatialDevices[0];
-
-  const filteredDevices = spatialDevices.filter((d) => {
-    if (deviceFilter === 'FLAGGED') return d.state === 'FLAGGED';
-    if (deviceFilter === 'THREATS') return d.state === 'FLAGGED' || d.state === 'SUSPICIOUS';
-    return true;
-  });
-
-  // Sensor Nodes coordinates: Node A top-left, Node B bottom-right
-  const nodeAPos = { x: 120, y: 100 };
-  const nodeBPos = { x: 680, y: 420 };
+  if (loading) {
+    return <div className="p-6 text-sm text-muted-foreground">Loading live RF telemetry…</div>;
+  }
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in max-w-7xl mx-auto">
-      {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+    <div className="p-6 space-y-5 animate-fade-in max-w-7xl mx-auto">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
-            <div className="w-2.5 h-2.5 rounded-full bg-primary animate-pulse" />
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Proximity Intelligence & Heatmap</h1>
+            <h1 className="text-xl font-bold text-foreground">Wireless signals & proximity</h1>
+            <span className={`text-[10px] font-bold tracking-wider px-2 py-0.5 rounded-full border ${heatmap.calibrated ? 'text-status-live bg-status-live-bg border-status-live/20' : 'text-status-suspicious bg-status-suspicious-bg border-status-suspicious/20'}`}>
+              {mapMode === 'signal' ? 'SIGNAL VIEW' : heatmap.calibrated ? 'CALIBRATED' : 'NOT CALIBRATED'}
+            </span>
           </div>
           <p className="text-xs text-muted-foreground mt-1">
-            Real-time dual-node spatial RF localization & signal heatmap across College Campus
+            Named Wi-Fi networks and suggested client groups heard in the last five minutes. Ungrouped clients are hidden.
           </p>
         </div>
-
-        {/* View Controls & Filter */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="bg-card border border-border/80 rounded-xl p-1 flex items-center gap-1 shadow-sm">
-            {(['ALL', 'THREATS', 'FLAGGED'] as const).map((filter) => (
-              <button
-                key={filter}
-                onClick={() => setDeviceFilter(filter)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  deviceFilter === filter
-                    ? 'bg-primary text-primary-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-muted/60'
-                }`}
-              >
-                {filter === 'ALL' ? 'All Targets' : filter === 'THREATS' ? 'Threats Only' : 'Flagged (Alerts)'}
-              </button>
-            ))}
-          </div>
-
-          <div className="bg-card border border-border/80 rounded-xl px-2.5 py-1.5 flex items-center gap-2 shadow-sm text-xs">
-            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground hover:text-foreground">
-              <input
-                type="checkbox"
-                checked={showGrid}
-                onChange={(e) => setShowGrid(e.target.checked)}
-                className="rounded border-border text-primary focus:ring-primary h-3.5 w-3.5"
-              />
-              <span>Grid</span>
-            </label>
-            <div className="w-px h-3.5 bg-border" />
-            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground hover:text-foreground">
-              <input
-                type="checkbox"
-                checked={showHeatmap}
-                onChange={(e) => setShowHeatmap(e.target.checked)}
-                className="rounded border-border text-primary focus:ring-primary h-3.5 w-3.5"
-              />
-              <span>Heat Layer</span>
-            </label>
-            <div className="w-px h-3.5 bg-border" />
-            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground hover:text-foreground">
-              <input
-                type="checkbox"
-                checked={showContours}
-                onChange={(e) => setShowContours(e.target.checked)}
-                className="rounded border-border text-primary focus:ring-primary h-3.5 w-3.5"
-              />
-              <span>Contours</span>
-            </label>
-            <div className="w-px h-3.5 bg-border" />
-            <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground hover:text-foreground">
-              <input
-                type="checkbox"
-                checked={showBeams}
-                onChange={(e) => setShowBeams(e.target.checked)}
-                className="rounded border-border text-primary focus:ring-primary h-3.5 w-3.5"
-              />
-              <span>Beams</span>
-            </label>
-          </div>
+        <div className="flex items-center gap-1 bg-card border border-border/70 rounded-xl p-1">
+          {(['ALL', 'AP', 'CLIENT', 'THREATS'] as const).map(value => (
+            <button
+              key={value}
+              onClick={() => setFilter(value)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${filter === value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground hover:bg-muted'}`}
+            >
+              {value === 'ALL' ? 'All' : value === 'CLIENT' ? 'Clients' : value === 'THREATS' ? 'Threats' : 'Access Points'}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Main Spatial Stage */}
-      <div className="grid grid-cols-1 xl:grid-cols-4 gap-6">
-        {/* Canvas Area: 3 Columns */}
-        <div className="xl:col-span-3 bg-card rounded-3xl border border-border/70 card-shadow-md overflow-hidden flex flex-col">
-          <div className="px-6 py-4 border-b border-border/60 bg-muted/20 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold bg-primary/10 text-primary border border-primary/20">
-                <span className="w-1.5 h-1.5 rounded-full bg-primary animate-ping" />
-                COLLEGE CAMPUS — WI-FI & RF MONITORING ZONE
-              </span>
-            </div>
+      {error && (
+        <div className="rounded-xl border border-status-suspicious/20 bg-status-suspicious-bg px-4 py-3 text-xs text-status-suspicious">
+          {error}. Showing the last successful reading.
+        </div>
+      )}
 
-            <div className="flex items-center gap-4 text-xs font-mono">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#06B6D4]" />
-                <span className="text-muted-foreground">NODE A: 2.4GHz HOPPER</span>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          ['Devices & groups shown', devices.length],
+          [mapMode === 'signal' ? 'Signals on map' : 'Located now', mapMode === 'signal' ? filtered.length : located.length],
+          ['Calibration points', heatmap.grid_points],
+          ['Sensor nodes live', `${liveNodes}/${nodes.length || 0}`],
+        ].map(([label, value]) => (
+          <div key={label} className="bg-card rounded-2xl border border-border/60 p-4 card-shadow">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">{label}</div>
+            <div className="text-2xl font-bold text-foreground mt-1 tabular-nums">{value}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {(['A', 'B'] as const).map(id => {
+          const node = nodes.find(item => item.id === id);
+          const rssi = id === 'A' ? activeRssiA : activeRssiB;
+          return <div key={id} className="flex items-center gap-3 rounded-xl border border-border bg-card p-4">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground font-bold">{id}</span>
+            <div className="flex-1"><div className="font-semibold text-sm">Node {id} · {node?.status === 'LIVE' ? 'Live' : 'Offline'}</div>
+              <div className="text-xs text-muted-foreground">{rssi == null ? 'Selected device not heard here' : `Selected signal: ${rssi} dBm`}</div></div>
+            <div className="text-right text-sm font-semibold">{active?.estimate ? distanceToNode(active.estimate, id) : 'Distance unavailable'}<div className="text-xs font-normal text-muted-foreground">{active?.estimate ? 'Estimated to selected device' : 'No supported calibrated position'}</div></div>
+          </div>;
+        })}
+      </div>
+
+      {mapMode === 'position' && !heatmap.calibrated && (
+        <div className="rounded-2xl border border-status-suspicious/30 bg-status-suspicious-bg/50 p-5 flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-status-suspicious/10 text-status-suspicious flex items-center justify-center flex-shrink-0">⌖</div>
+          <div>
+            <div className="text-sm font-semibold text-foreground">Location is intentionally unavailable</div>
+            <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+              RSSI is not distance, and two identical copied values cannot triangulate a device. Record at least three known calibration points with simultaneous Node A and Node B readings; until then this page shows signal observations only.
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+        <div className="xl:col-span-2 bg-card rounded-3xl border border-border/60 card-shadow overflow-hidden">
+          <div className="px-5 py-4 border-b border-border/60 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">{mapMode === 'signal' ? 'Named devices & grouped clients' : heatmap.calibrated ? 'Calibrated position map' : 'Recent signal observations'}</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">{mapMode === 'signal' ? `${filtered.length} observed addresses · no minimum signal-strength filter` : `${located.length} positioned · ${filtered.length - located.length} without a position`}</p>
+              <div className="flex flex-wrap gap-2 mt-3" aria-label="Map view">
+                {(['signal', 'position'] as const).map(mode => (
+                  <button key={mode} onClick={() => setMapMode(mode)} aria-pressed={mapMode === mode} className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${mapMode === mode ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+                    {mode === 'signal' ? 'Device signals' : 'Calibrated position'}
+                  </button>
+                ))}
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#6366F1]" />
-                <span className="text-muted-foreground">NODE B: CH 6 FIXED</span>
-              </div>
+            </div>
+            <div className="flex gap-3 text-[10px] text-muted-foreground">
+              {nodes.map(node => (
+                <span key={node.id} className="flex items-center gap-1.5">
+                  <span className={`w-1.5 h-1.5 rounded-full ${node.status === 'LIVE' ? 'bg-status-live' : 'bg-muted-foreground'}`} />
+                  Node {node.id} · {node.fps.toFixed(1)} fps
+                </span>
+              ))}
             </div>
           </div>
 
-          <div className="relative w-full aspect-[16/10] bg-[#0A0E17] text-slate-100 overflow-hidden select-none">
-            <svg
-              viewBox="0 0 800 520"
-              className="w-full h-full"
-            >
-              <defs>
-                <pattern id="grid-sub" width="20" height="20" patternUnits="userSpaceOnUse">
-                  <path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(255, 255, 255, 0.03)" strokeWidth="0.5" />
-                </pattern>
-                <pattern id="grid-main" width="80" height="80" patternUnits="userSpaceOnUse">
-                  <path d="M 80 0 L 0 0 0 80" fill="none" stroke="rgba(255, 255, 255, 0.07)" strokeWidth="1" />
-                </pattern>
-
-                <filter id="soft-heat-blur" x="-50%" y="-50%" width="200%" height="200%">
-                  <feGaussianBlur stdDeviation="14" result="blur" />
-                </filter>
-
-                {/* Deep, rich red heat gradient for high threats */}
-                <radialGradient id="deep-red-heat" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#FF1E42" stopOpacity="0.75" />
-                  <stop offset="35%" stopColor="#EF4444" stopOpacity="0.45" />
-                  <stop offset="70%" stopColor="#DC2626" stopOpacity="0.18" />
-                  <stop offset="100%" stopColor="#EF4444" stopOpacity="0" />
-                </radialGradient>
-
-                {/* Moderate amber heat gradient for suspicious threats */}
-                <radialGradient id="amber-heat" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#F97316" stopOpacity="0.42" />
-                  <stop offset="45%" stopColor="#F59E0B" stopOpacity="0.22" />
-                  <stop offset="100%" stopColor="#F59E0B" stopOpacity="0" />
-                </radialGradient>
-
-                {/* Gentle yellow heat gradient for watching items */}
-                <radialGradient id="yellow-heat" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#EAB308" stopOpacity="0.25" />
-                  <stop offset="60%" stopColor="#EAB308" stopOpacity="0.08" />
-                  <stop offset="100%" stopColor="#EAB308" stopOpacity="0" />
-                </radialGradient>
-
-                <radialGradient id="nodeA-radar" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#06B6D4" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="#06B6D4" stopOpacity="0" />
-                </radialGradient>
-
-                <radialGradient id="nodeB-radar" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#6366F1" stopOpacity="0.25" />
-                  <stop offset="100%" stopColor="#6366F1" stopOpacity="0" />
-                </radialGradient>
-              </defs>
-
-              {/* Blueprint Grid */}
-              {showGrid && (
-                <>
-                  <rect width="800" height="520" fill="url(#grid-sub)" />
-                  <rect width="800" height="520" fill="url(#grid-main)" />
-                </>
-              )}
-
-              {/* Single Large Unified College Boundary Frame */}
-              <g className="architectural-walls">
-                <rect
-                  x="20"
-                  y="20"
-                  width="760"
-                  height="480"
-                  rx="14"
-                  fill="rgba(99, 102, 241, 0.015)"
-                  stroke="#4F46E5"
-                  strokeWidth="1.5"
-                  strokeDasharray="6 6"
-                  opacity="0.65"
-                />
-
-                <text
-                  x="38"
-                  y="46"
-                  fontSize="11"
-                  fontWeight="700"
-                  letterSpacing="1"
-                  fill="#818CF8"
-                  opacity="0.9"
-                  fontFamily="monospace"
-                >
-                  COLLEGE CAMPUS — WI-FI & RF MONITORING ZONE
-                </text>
-
-                {/* Clean, Non-overlapping Scale Markers */}
-                <g opacity="0.6" fontSize="9" fill="#94A3B8" fontFamily="monospace">
-                  <line x1="30" y1="20" x2="30" y2="26" stroke="#94A3B8" strokeWidth="1" />
-                  <text x="34" y="32">0.0m</text>
-                  <line x1="400" y1="20" x2="400" y2="26" stroke="#94A3B8" strokeWidth="1" />
-                  <text x="404" y="32">6.0m</text>
-                  <line x1="770" y1="20" x2="770" y2="26" stroke="#94A3B8" strokeWidth="1" />
-                  <text x="740" y="32">12.0m</text>
-
-                  <line x1="20" y1="30" x2="26" y2="30" stroke="#94A3B8" strokeWidth="1" />
-                  <line x1="20" y1="260" x2="26" y2="260" stroke="#94A3B8" strokeWidth="1" />
-                  <text x="28" y="263">4.0m</text>
-                  <line x1="20" y1="490" x2="26" y2="490" stroke="#94A3B8" strokeWidth="1" />
-                  <text x="28" y="493">8.0m</text>
-                </g>
-              </g>
-
-              {/* Signal Range Contours */}
-              {showContours && (
-                <g className="signal-contours pointer-events-none opacity-30">
-                  {[50, 100, 150, 200].map((radius, i) => (
-                    <circle
-                      key={`a-ring-${i}`}
-                      cx={nodeAPos.x}
-                      cy={nodeAPos.y}
-                      r={radius}
-                      fill="none"
-                      stroke="#06B6D4"
-                      strokeWidth="1"
-                      strokeDasharray="5 5"
-                      opacity={0.7 - i * 0.15}
-                    />
+          {mapMode === 'signal' && <SignalMap devices={filtered} activeId={active?.id} onSelect={selectDevice} />}
+          {mapMode === 'position' && heatmap.calibrated && (
+            <div className="relative bg-slate-950 overflow-x-auto">
+              <svg viewBox="0 0 800 500" className="block w-full min-w-[560px]" role="group" aria-label="Estimated device positions in the measured 2 metre by 1 metre area, with Node A and Node B 2 metres apart">
+                <defs>
+                  <pattern id="calibrated-grid" x="80" y="100" width="80" height="80" patternUnits="userSpaceOnUse">
+                    <path d="M 80 0 L 0 0 0 80" fill="none" stroke="rgba(148,163,184,0.14)" strokeWidth="1" />
+                  </pattern>
+                  {located.map(device => (
+                    <radialGradient key={device.id} id={`position-heat-${device.id}`}>
+                      <stop offset="0%" stopColor={stateStyle[device.state].dot} stopOpacity="0.55" />
+                      <stop offset="40%" stopColor={stateStyle[device.state].dot} stopOpacity="0.22" />
+                      <stop offset="100%" stopColor={stateStyle[device.state].dot} stopOpacity="0" />
+                    </radialGradient>
                   ))}
-                  {[50, 100, 150, 200].map((radius, i) => (
-                    <circle
-                      key={`b-ring-${i}`}
-                      cx={nodeBPos.x}
-                      cy={nodeBPos.y}
-                      r={radius}
-                      fill="none"
-                      stroke="#6366F1"
-                      strokeWidth="1"
-                      strokeDasharray="5 5"
-                      opacity={0.7 - i * 0.15}
-                    />
-                  ))}
-                </g>
-              )}
-
-              {/* Threat-Score-Based Dynamic Heatmap Layer */}
-              {showHeatmap && (
-                <g className="heatmap-glows pointer-events-none">
-                  {filteredDevices.map((dev, devIdx) => {
-                    // Deepness and size scaling directly with threat score
-                    const score = dev.score || 0;
-                    if (score < 20) return null;
-
-                    const isFlagged = score >= 70;
-                    const isSuspicious = score >= 40 && score < 70;
-                    
-                    const baseRadius = isFlagged ? 56 : isSuspicious ? 40 : 28;
-                    const grad = isFlagged ? 'url(#deep-red-heat)' : isSuspicious ? 'url(#amber-heat)' : 'url(#yellow-heat)';
-
-                    return (
-                      <g key={`heat-${dev.id || dev.bssid || devIdx}`}>
-                        {/* Core intense aura */}
-                        <circle
-                          cx={dev.x}
-                          cy={dev.y}
-                          r={baseRadius}
-                          fill={grad}
-                          filter="url(#soft-heat-blur)"
-                        >
-                          <animate
-                            attributeName="r"
-                            values={`${baseRadius * 0.88};${baseRadius * 1.15};${baseRadius * 0.88}`}
-                            dur={isFlagged ? '2s' : '3.5s'}
-                            repeatCount="indefinite"
-                          />
-                        </circle>
-
-                        {/* Extra deep radiant ring for high threats (score >= 70) */}
-                        {isFlagged && (
-                          <circle
-                            cx={dev.x}
-                            cy={dev.y}
-                            r={baseRadius * 1.35}
-                            fill="url(#deep-red-heat)"
-                            filter="url(#soft-heat-blur)"
-                            opacity="0.6"
-                          >
-                            <animate
-                              attributeName="r"
-                              values={`${baseRadius * 1.1};${baseRadius * 1.45};${baseRadius * 1.1}`}
-                              dur="2.8s"
-                              repeatCount="indefinite"
-                            />
-                          </circle>
-                        )}
-                      </g>
-                    );
-                  })}
-                </g>
-              )}
-
-              {/* Active Triangulation Vector Beams (Drawn dynamically from Nodes to activeSuspect) */}
-              {showBeams && activeSuspect && (
-                <g className="triangulation-vectors pointer-events-none">
-                  {/* Beam from Node A to Selected Target */}
-                  <line
-                    x1={nodeAPos.x}
-                    y1={nodeAPos.y}
-                    x2={activeSuspect.x}
-                    y2={activeSuspect.y}
-                    stroke="#06B6D4"
-                    strokeWidth="1.6"
-                    strokeDasharray="5 5"
-                    opacity="0.9"
-                  >
-                    <animate
-                      attributeName="strokeDashoffset"
-                      from="20"
-                      to="0"
-                      dur="1.2s"
-                      repeatCount="indefinite"
-                    />
-                  </line>
-
-                  {/* Beam from Node B to Selected Target */}
-                  <line
-                    x1={nodeBPos.x}
-                    y1={nodeBPos.y}
-                    x2={activeSuspect.x}
-                    y2={activeSuspect.y}
-                    stroke="#818CF8"
-                    strokeWidth="1.6"
-                    strokeDasharray="5 5"
-                    opacity="0.9"
-                  >
-                    <animate
-                      attributeName="strokeDashoffset"
-                      from="20"
-                      to="0"
-                      dur="1.2s"
-                      repeatCount="indefinite"
-                    />
-                  </line>
-
-                  {/* Distance tag along Node A beam */}
-                  {(() => {
-                    const tagAx = nodeAPos.x + (activeSuspect.x - nodeAPos.x) * 0.42;
-                    const tagAy = nodeAPos.y + (activeSuspect.y - nodeAPos.y) * 0.42 - 12;
-                    return (
-                      <g transform={`translate(${tagAx}, ${tagAy})`}>
-                        <rect
-                          x="-36"
-                          y="-9"
-                          width="72"
-                          height="18"
-                          rx="5"
-                          fill="#0F172A"
-                          stroke="#06B6D4"
-                          strokeWidth="1.2"
-                          opacity="0.95"
-                        />
-                        <text
-                          x="0"
-                          y="3.5"
-                          fill="#38BDF8"
-                          fontSize="9"
-                          fontWeight="700"
-                          textAnchor="middle"
-                          fontFamily="monospace"
-                        >
-                          {activeSuspect.rssiA}dBm ({activeSuspect.distanceA}m)
-                        </text>
-                      </g>
-                    );
-                  })()}
-
-                  {/* Distance tag along Node B beam */}
-                  {(() => {
-                    const tagBx = nodeBPos.x + (activeSuspect.x - nodeBPos.x) * 0.42;
-                    const tagBy = nodeBPos.y + (activeSuspect.y - nodeBPos.y) * 0.42 - 12;
-                    return (
-                      <g transform={`translate(${tagBx}, ${tagBy})`}>
-                        <rect
-                          x="-36"
-                          y="-9"
-                          width="72"
-                          height="18"
-                          rx="5"
-                          fill="#0F172A"
-                          stroke="#818CF8"
-                          strokeWidth="1.2"
-                          opacity="0.95"
-                        />
-                        <text
-                          x="0"
-                          y="3.5"
-                          fill="#A5B4FC"
-                          fontSize="9"
-                          fontWeight="700"
-                          textAnchor="middle"
-                          fontFamily="monospace"
-                        >
-                          {activeSuspect.rssiB}dBm ({activeSuspect.distanceB}m)
-                        </text>
-                      </g>
-                    );
-                  })()}
-                </g>
-              )}
-
-              {/* Sensor Node A Marker */}
-              <g className="node-marker pointer-events-none" transform={`translate(${nodeAPos.x}, ${nodeAPos.y})`}>
-                <circle r="30" fill="url(#nodeA-radar)" />
-                <circle r="14" fill="#0F172A" stroke="#06B6D4" strokeWidth="2.5" />
-                <circle r="5" fill="#06B6D4">
-                  <animate attributeName="opacity" values="1;0.4;1" dur="2s" repeatCount="indefinite" />
-                </circle>
-                <circle r="20" fill="none" stroke="#06B6D4" strokeWidth="1.2" strokeDasharray="3 3">
-                  <animateTransform
-                    attributeName="transform"
-                    type="rotate"
-                    from="0"
-                    to="360"
-                    dur="12s"
-                    repeatCount="indefinite"
-                  />
-                </circle>
-                <rect x="-42" y="19" width="84" height="17" rx="4" fill="#0F172A" stroke="#06B6D4" strokeWidth="0.8" opacity="0.95" />
-                <text x="0" y="31" fill="#38BDF8" fontSize="8.5" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                  NODE A [HOPPER]
-                </text>
-              </g>
-
-              {/* Sensor Node B Marker */}
-              <g className="node-marker pointer-events-none" transform={`translate(${nodeBPos.x}, ${nodeBPos.y})`}>
-                <circle r="30" fill="url(#nodeB-radar)" />
-                <circle r="14" fill="#0F172A" stroke="#6366F1" strokeWidth="2.5" />
-                <circle r="5" fill="#6366F1">
-                  <animate attributeName="opacity" values="1;0.4;1" dur="2s" repeatCount="indefinite" />
-                </circle>
-                <circle r="20" fill="none" stroke="#6366F1" strokeWidth="1.2" strokeDasharray="3 3">
-                  <animateTransform
-                    attributeName="transform"
-                    type="rotate"
-                    from="360"
-                    to="0"
-                    dur="12s"
-                    repeatCount="indefinite"
-                  />
-                </circle>
-                <rect x="-46" y="19" width="92" height="17" rx="4" fill="#0F172A" stroke="#6366F1" strokeWidth="0.8" opacity="0.95" />
-                <text x="0" y="31" fill="#A5B4FC" fontSize="8.5" fontWeight="700" textAnchor="middle" fontFamily="monospace">
-                  NODE B [GUARD CH6]
-                </text>
-              </g>
-
-              {/* Device Pins */}
-              <g className="device-pins">
-                {filteredDevices.map((dev, devIdx) => {
-                  const isSelected = activeSuspect?.id === dev.id;
-                  const isHovered = hoveredId === dev.id;
-                  const colorConfig = stateColors[dev.state] || stateColors.UNKNOWN;
-
+                </defs>
+                <rect x="80" y="100" width="640" height="320" fill="url(#calibrated-grid)" />
+                <rect x="80" y="100" width="640" height="320" fill="none" stroke="#6366F1" strokeDasharray="6 6" />
+                <path d="M80 60v12 M80 66H720 M720 60v12" fill="none" stroke="#94A3B8" />
+                <text x="400" y="53" fill="#CBD5E1" fontSize="12" textAnchor="middle">2.0 m measured between sensors</text>
+                <path d="M750 100h12 M756 100V420 M750 420h12" fill="none" stroke="#64748B" />
+                <text x="775" y="260" fill="#94A3B8" fontSize="11" textAnchor="middle" transform="rotate(90 775 260)">1.0 m reference depth</text>
+                <text x="80" y="475" fill="#94A3B8" fontSize="11">Local reference area · each grid square = 0.25 m</text>
+                {active?.estimate && (['A', 'B'] as const).map(node => {
+                  const x = 80 + active.estimate!.x * 640;
+                  const y = 100 + active.estimate!.y * 320;
+                  const nodeX = node === 'A' ? 80 : 720;
                   return (
-                    <g
-                      key={`pin-${dev.id || dev.bssid || devIdx}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSelectDevice(dev.id);
-                      }}
-                      onMouseEnter={() => setHoveredId(dev.id)}
-                      onMouseLeave={() => setHoveredId(null)}
-                      className="cursor-pointer"
-                      transform={`translate(${dev.x}, ${dev.y})`}
-                    >
-                      {/* Stable invisible hit circle for instant mouse clicks */}
-                      <circle r="32" fill="transparent" />
-
-                      {/* Rotating Target Crosshair on Selected */}
-                      {isSelected && (
-                        <g className="pointer-events-none">
-                          <circle r="24" fill="none" stroke={colorConfig.main} strokeWidth="1.5" strokeDasharray="4 4" opacity="0.9">
-                            <animateTransform
-                              attributeName="transform"
-                              type="rotate"
-                              from="0"
-                              to="360"
-                              dur="6s"
-                              repeatCount="indefinite"
-                            />
-                          </circle>
-                          <line x1="-28" y1="0" x2="28" y2="0" stroke={colorConfig.main} strokeWidth="1" opacity="0.45" />
-                          <line x1="0" y1="-28" x2="0" y2="28" stroke={colorConfig.main} strokeWidth="1" opacity="0.45" />
-                        </g>
-                      )}
-
-                      {/* Subtle Glow Ring on Hover */}
-                      <circle
-                        r={isHovered ? 18 : 0}
-                        fill="none"
-                        stroke={colorConfig.main}
-                        strokeWidth="1.5"
-                        opacity={isHovered ? 0.6 : 0}
-                        style={{ transition: 'all 0.25s ease-out' }}
-                      />
-
-                      {/* Target Pin Outer Shell */}
-                      <circle
-                        r={isSelected ? 13 : isHovered ? 12 : 10}
-                        fill="#0F172A"
-                        stroke={colorConfig.main}
-                        strokeWidth={isSelected ? 2.8 : isHovered ? 2.4 : 2}
-                        style={{ transition: 'all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)' }}
-                      />
-
-                      {/* Core Indicator */}
-                      <circle
-                        r={isSelected ? 5.5 : isHovered ? 5 : 4}
-                        fill={colorConfig.main}
-                        style={{ transition: 'all 0.25s ease-out' }}
-                      >
-                        {dev.state === 'FLAGGED' && (
-                          <animate
-                            attributeName="opacity"
-                            values="1;0.4;1"
-                            dur="1.2s"
-                            repeatCount="indefinite"
-                          />
-                        )}
-                      </circle>
-
-                      {/* Floating Target Label Pill */}
-                      {(() => {
-                        const pillText = dev.ssid;
-                        const textWidth = pillText.length * 6.0;
-                        const pillWidth = Math.max(68, textWidth + 24);
-                        const halfW = pillWidth / 2;
-
-                        return (
-                          <g
-                            transform={isHovered || isSelected ? 'translate(0, 19)' : 'translate(0, 17)'}
-                            className="pointer-events-none"
-                            style={{ transition: 'transform 0.25s ease-out' }}
-                          >
-                            <rect
-                              x={-halfW}
-                              y="0"
-                              width={pillWidth}
-                              height="18"
-                              rx="9"
-                              fill="#0F172A"
-                              stroke={isHovered || isSelected ? colorConfig.main : colorConfig.border}
-                              strokeWidth={isHovered || isSelected ? 1.4 : 1}
-                              style={{ transition: 'all 0.2s ease' }}
-                            />
-                            <circle
-                              cx={-halfW + 8}
-                              cy="9"
-                              r="2.5"
-                              fill={colorConfig.main}
-                            />
-                            <text
-                              x={-halfW + 15}
-                              y="12.5"
-                              fontSize="8.5"
-                              fontWeight="700"
-                              textAnchor="start"
-                              fill={isHovered || isSelected ? '#FFFFFF' : '#CBD5E1'}
-                              fontFamily="sans-serif"
-                            >
-                              {pillText}
-                            </text>
-                          </g>
-                        );
-                      })()}
+                    <g key={node}>
+                      <line x1={nodeX} y1="100" x2={x} y2={y} stroke="#94A3B8" strokeDasharray="4 6" opacity="0.6" />
+                      <text x={(nodeX + x) / 2 + (node === 'A' ? -8 : 8)} y={(100 + y) / 2} textAnchor={node === 'A' ? 'end' : 'start'} fill="#E2E8F0" fontSize="12" stroke="#020617" strokeWidth="4" paintOrder="stroke">{distanceToNode(active.estimate!, node)}</text>
                     </g>
                   );
                 })}
-              </g>
-            </svg>
-
-            {/* Bottom Left Canvas Legend */}
-            <div className="absolute bottom-4 left-4 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-2xl p-3 shadow-lg flex items-center gap-4 text-xs pointer-events-none">
-              <div className="flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] animate-pulse" />
-                <span className="text-slate-200">Flagged Threat</span>
-              </div>
-              <div className="flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B]" />
-                <span className="text-slate-200">Suspicious</span>
-              </div>
-              <div className="flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#EAB308]" />
-                <span className="text-slate-200">Watching</span>
-              </div>
-              <div className="flex items-center gap-1.5 font-medium">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#94A3B8]" />
-                <span className="text-slate-400">Normal / Whitelisted</span>
-              </div>
+                {(['A', 'B'] as const).map(id => {
+                  const x = id === 'A' ? 80 : 720;
+                  const live = nodes.some(node => node.id === id && node.status === 'LIVE');
+                  return (
+                    <g key={id}>
+                      <title>{`Node ${id}: ${live ? 'Live' : 'Offline'}; ${id === 'A' ? 'channel hopper' : 'fixed channel'}`}</title>
+                      <circle cx={x} cy="100" r="21" fill="#6366F1" opacity="0.2" />
+                      <rect x={x - 12} y="88" width="24" height="24" rx="6" fill="#6366F1" stroke="#E0E7FF" />
+                      <text x={x} y="104" fill="white" textAnchor="middle" fontSize="12" fontWeight="700">{id}</text>
+                      <text x={x} y="28" fill="#E2E8F0" textAnchor="middle" fontSize="14" fontWeight="600">Node {id}</text>
+                      <circle cx={x - 28} cy="43" r="3" fill={live ? '#10B981' : '#64748B'} />
+                      <text x={x + 4} y="47" fill="#94A3B8" textAnchor="middle" fontSize="10">{live ? 'Live' : 'Offline'}</text>
+                    </g>
+                  );
+                })}
+                {located.map(device => {
+                  const estimate = device.estimate!;
+                  const x = 80 + estimate.x * 640;
+                  const y = 100 + estimate.y * 320;
+                  const style = stateStyle[device.state];
+                  const selected = active?.id === device.id;
+                  return (
+                    <g key={device.id} onClick={() => selectDevice(device)} onKeyDown={event => {
+                      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectDevice(device); }
+                    }} role="button" tabIndex={0} aria-label={`Select ${device.label}, ${style.text}`} className="cursor-pointer focus:outline focus:outline-2 focus:outline-white">
+                      <circle cx={x} cy={y} r="84" fill={`url(#position-heat-${device.id})`} pointerEvents="none" />
+                      <circle cx={x} cy={y} r={selected ? 18 : 14} fill={style.dot} opacity="0.18" />
+                      <circle cx={x} cy={y} r={selected ? 8 : 6} fill={style.dot} stroke="#F8FAFC" strokeWidth={selected ? 2 : 1} />
+                      <text x={x} y={y + 25} fill="#E2E8F0" fontSize="10" textAnchor="middle">{device.label}</text>
+                      <text x={x} y={y + 38} fill="#94A3B8" fontSize="9" textAnchor="middle">{style.text} · estimated position</text>
+                    </g>
+                  );
+                })}
+              </svg>
+              {located.length === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400 pointer-events-none">No positioned devices in this view.</div>
+              )}
+            </div>
+          )}
+          {mapMode === 'signal' && (
+            <div className="px-5 py-3 text-xs text-muted-foreground border-b border-border/60 space-y-1">
+              <p>This map uses received signal strength across the full reported range (−127 to 0 dBm), not a room-size limit.</p>
+              <p>Chart positions represent signal readings, not metres or directions. One-sensor signals have their own lanes. Older readings remain visible with their age in the device details.</p>
+              <p>Blue: observed · amber: suspicious · red: flagged. Select any address below to inspect overlapping signals.</p>
+            </div>
+          )}
+          {mapMode === 'position' && heatmap.calibrated && (
+            <div className="px-5 py-3 text-xs text-muted-foreground border-b border-border/60 space-y-1">
+              <p>View refreshes every second. Node A readings arrive once per channel sweep. Distances are estimates within the sampled calibration area.</p>
+              <p>Blue: observed · amber: suspicious · red: flagged. Glow highlights a position; it does not measure radio coverage.</p>
+            </div>
+          )}
+          <div>
+            <h3 className="px-5 pt-4 pb-2 text-sm font-semibold">Shown devices & groups ({filtered.length})</h3>
+            <div className="divide-y divide-border/60">
+              {filtered.map(device => {
+                const style = stateStyle[device.state];
+                return (
+                  <button key={device.id} onClick={() => selectDevice(device)} className={`w-full text-left px-5 py-3.5 flex items-center gap-4 hover:bg-muted/40 transition-colors ${active?.id === device.id ? 'bg-secondary/30' : ''}`}>
+                    <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: style.dot }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-foreground truncate">{device.label}</span>
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-border text-muted-foreground">{device.type}</span>
+                        {device.randomized && <span className="text-[9px] font-bold px-1.5 py-0.5 rounded border border-violet-500/30 text-violet-500 bg-violet-500/10">RANDOMIZED</span>}
+                      </div>
+                      <div className="text-[11px] font-mono text-muted-foreground mt-0.5">{device.bssid} · CH {device.channel || '—'} · {ageLabel(device.lastSeen)}</div>
+                      <div className="text-xs text-muted-foreground mt-1">{style.text} · {positionText(device)}</div>
+                      {device.addresses && <div className="text-xs text-muted-foreground mt-1">Suggested group · signal from {device.bssid}</div>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-4 text-right text-xs flex-shrink-0">
+                      {(['A', 'B'] as const).map(id => {
+                        const rssi = id === 'A' ? device.reading?.rssi_a : device.reading?.rssi_b;
+                        return <div key={id}><div className="text-muted-foreground">Node {id}</div><div className="font-semibold">{device.estimate ? distanceToNode(device.estimate, id) : 'Unavailable'}</div><div className="text-[10px] text-muted-foreground">{rssi == null ? 'Not heard' : `${rssi} dBm`}</div></div>;
+                      })}
+                    </div>
+                  </button>
+                );
+              })}
+              {filtered.length === 0 && <div className="p-10 text-center text-sm text-muted-foreground">No recent devices match this filter.</div>}
             </div>
           </div>
         </div>
 
-        {/* Telemetry Inspector: 1 Column */}
-        <div className="xl:col-span-1 space-y-4 flex flex-col">
-          {activeSuspect ? (
-            <div className="bg-card rounded-3xl border border-border/70 p-5 card-shadow-md flex flex-col gap-4">
-              <div className="flex items-center justify-between pb-3 border-b border-border/60">
-                <span className="text-xs font-bold tracking-wider uppercase text-muted-foreground">
-                  Target Telemetry
-                </span>
-                <span
-                  className="text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full"
-                  style={{
-                    backgroundColor: stateColors[activeSuspect.state]?.bg,
-                    color: stateColors[activeSuspect.state]?.text,
-                    border: `1px solid ${stateColors[activeSuspect.state]?.border}`,
-                  }}
-                >
-                  {activeSuspect.state} [{activeSuspect.score} PTS]
-                </span>
-              </div>
-
+        <div className="bg-card rounded-3xl border border-border/60 card-shadow p-5 h-fit">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-4">Selected device</div>
+          {active ? (
+            <div className="space-y-4">
               <div>
-                <h3 className="text-lg font-bold text-foreground truncate">{activeSuspect.ssid}</h3>
-                <p className="text-xs font-mono text-muted-foreground truncate mt-0.5">{activeSuspect.bssid}</p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-lg font-bold text-foreground">{active.label}</h3>
+                  <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${stateStyle[active.state].badge}`}>{stateStyle[active.state].text}</span>
+                </div>
+                <p className="text-xs font-mono text-muted-foreground mt-1">{active.bssid}</p>
+                {active.addresses && <p className="text-xs text-muted-foreground mt-2">Suggested group, not a confirmed identity. Member addresses: {active.addresses.map(formatMac).join(', ')}. Signal readings are from {active.bssid}.</p>}
               </div>
-
-              {/* Triangulation Zone */}
-              <div className="bg-muted/40 border border-border/60 rounded-2xl p-3.5 space-y-1.5">
-                <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-                  Estimated Location Zone
-                </div>
-                <div className="text-sm font-bold text-primary flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-primary" />
-                  {activeSuspect.zone}
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1">
-                  <span>KNN Confidence</span>
-                  <span className="font-mono font-bold text-foreground">
-                    {Math.round(activeSuspect.confidence * 100)}%
-                  </span>
-                </div>
+              <div className="space-y-2 text-xs">
+                {[
+                  ['Type', active.type],
+                  ['Vendor', active.vendor],
+                  ['Last signal', Number.isFinite(active.rssi) ? `${active.rssi} dBm` : 'Unavailable'],
+                  ['Channel', active.channel || '—'],
+                  ['Last seen', ageLabel(active.lastSeen)],
+                  ['Node A RSSI', activeRssiA == null ? 'Not available' : `${activeRssiA} dBm`],
+                  ['Node A reading age', active.reading?.age_a_s == null ? 'Not available' : `${active.reading.age_a_s.toFixed(1)} s`],
+                  ['Node B RSSI', activeRssiB == null ? 'Not available' : `${activeRssiB} dBm`],
+                  ['Node B reading age', active.reading?.age_b_s == null ? 'Not available' : `${active.reading.age_b_s.toFixed(1)} s`],
+                  ['Distance to Node A (est.)', active.estimate ? distanceToNode(active.estimate, 'A') : 'Not available'],
+                  ['Distance to Node B (est.)', active.estimate ? distanceToNode(active.estimate, 'B') : 'Not available'],
+                  ['Location', positionText(active)],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex items-start justify-between gap-4 py-2 border-b border-border/60">
+                    <span className="text-muted-foreground">{label}</span>
+                    <span className="font-medium text-foreground text-right">{value}</span>
+                  </div>
+                ))}
               </div>
-
-              {/* Dual Sensor RSSI & Distance Gauges */}
-              <div className="space-y-3 pt-1">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-medium">
-                    <span className="text-muted-foreground flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-[#06B6D4]" /> Node A RSSI
-                    </span>
-                    <span className="font-mono font-bold text-foreground">
-                      {activeSuspect.rssiA} dBm <span className="text-muted-foreground font-normal">({activeSuspect.distanceA}m)</span>
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#06B6D4] transition-all duration-500"
-                      style={{ width: `${Math.min(100, Math.max(0, (activeSuspect.rssiA + 100) * 1.5))}%` }}
-                    />
-                  </div>
+              {active.randomized && (
+                <div className="rounded-xl border border-violet-500/20 bg-violet-500/5 p-3 text-xs text-muted-foreground leading-relaxed">
+                  This is a privacy-randomized client address. It may rotate and cannot be safely linked to another address without stronger evidence.
                 </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-medium">
-                    <span className="text-muted-foreground flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-[#6366F1]" /> Node B RSSI
-                    </span>
-                    <span className="font-mono font-bold text-foreground">
-                      {activeSuspect.rssiB} dBm <span className="text-muted-foreground font-normal">({activeSuspect.distanceB}m)</span>
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[#6366F1] transition-all duration-500"
-                      style={{ width: `${Math.min(100, Math.max(0, (activeSuspect.rssiB + 100) * 1.5))}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Hardware OUI */}
-              <div className="pt-2 border-t border-border/60 text-xs flex items-center justify-between text-muted-foreground">
-                <span>Hardware OUI</span>
-                <span className="font-medium text-foreground">{activeSuspect.vendor}</span>
-              </div>
+              )}
             </div>
           ) : (
-            <div className="bg-card rounded-3xl border border-border/70 p-6 card-shadow-md text-center text-muted-foreground text-sm">
-              Select a target on the floor-plan to view spatial telemetry.
-            </div>
+            <div className="text-sm text-muted-foreground">Select a device to inspect its telemetry.</div>
           )}
-
-          {/* Target Selector List */}
-          <div className="bg-card rounded-3xl border border-border/70 p-5 card-shadow-md flex-1 flex flex-col">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-3">
-              Monitored Devices ({spatialDevices.length})
-            </h4>
-            <div className="space-y-2 overflow-y-auto max-h-[220px] pr-1">
-              {spatialDevices.map((dev, devIdx) => {
-                const isSelected = activeSuspect?.id === dev.id;
-                const colorConfig = stateColors[dev.state] || stateColors.UNKNOWN;
-                return (
-                  <div
-                    key={`sidebar-item-${dev.id || dev.bssid || devIdx}`}
-                    onClick={() => handleSelectDevice(dev.id)}
-                    className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
-                      isSelected
-                        ? 'bg-primary/10 border-primary/40 shadow-sm'
-                        : 'bg-muted/20 border-border/60 hover:bg-muted/50 hover:border-border'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: colorConfig.main }} />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-foreground truncate">{dev.ssid}</div>
-                        <div className="text-[10px] font-mono text-muted-foreground truncate">{dev.zone}</div>
-                      </div>
-                    </div>
-                    <span
-                      className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded"
-                      style={{ backgroundColor: colorConfig.bg, color: colorConfig.text }}
-                    >
-                      {dev.score}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
         </div>
       </div>
     </div>

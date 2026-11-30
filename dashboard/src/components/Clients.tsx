@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { fetchWithAuth } from '../lib/api';
 import { addressLabel, reasonText, groupTitle, evidenceText } from '../lib/clientGroupingText';
 
 interface Observation {
@@ -24,9 +25,7 @@ export default function Clients() {
     let active = true;
     const refresh = async () => {
       try {
-        const response = await fetch('/api/client-groups', { credentials: 'include' });
-        if (!response.ok) throw new Error('Could not refresh client activity. Check that the backend is running.');
-        const result: ClientData = await response.json();
+        const result: ClientData = await fetchWithAuth('/api/client-groups');
         if (active) { setData(result); setError(''); }
       } catch (e) { if (active) setError(e instanceof Error ? e.message : 'Could not refresh client activity.'); }
     };
@@ -36,12 +35,11 @@ export default function Clients() {
   const remove = async (source: string, target: string) => {
     setRemoving(true);
     try {
-      const response = await fetch('/api/client-groups/remove-edge', {
+      const result: ClientData = await fetchWithAuth('/api/client-groups/remove-edge', {
         method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ source, target }),
       });
-      if (!response.ok) throw new Error('Could not separate these addresses. Please try again.');
-      setData(await response.json()); setError('');
+      setData(result); setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not separate these addresses.'); }
     finally { setRemoving(false); }
   };

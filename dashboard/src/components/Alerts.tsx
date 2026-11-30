@@ -285,15 +285,14 @@ export default function Alerts({
       setLoading(true);
       setError(null);
       const data = await api.getAlerts();
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         setAlertList(data.map(mapBackendAlert));
       } else {
-        const { alerts: fallbackAlerts } = await import('../data/mockData');
-        setAlertList(fallbackAlerts.map(mapBackendAlert));
+        throw new Error('Invalid alert response from backend');
       }
-    } catch {
-      const { alerts: fallbackAlerts } = await import('../data/mockData');
-      setAlertList(fallbackAlerts.map(mapBackendAlert));
+    } catch (e) {
+      setAlertList([]);
+      setError(e instanceof Error ? e.message : 'Failed to load alerts');
     } finally {
       setLoading(false);
     }
@@ -301,6 +300,8 @@ export default function Alerts({
 
   useEffect(() => {
     fetchAlerts();
+    const poll = window.setInterval(fetchAlerts, 5000);
+    return () => window.clearInterval(poll);
   }, []);
 
   const handleClearFilter = () => {
