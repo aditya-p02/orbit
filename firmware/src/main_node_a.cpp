@@ -1,5 +1,10 @@
 #include <Arduino.h>
 #include "orbit_sniffer.h"
+#include <BLEDevice.h>
+#include <BLEScan.h>
+extern "C" {
+#include <esp_wifi.h>
+}
 
 // Node A's job: sweep across the 2.4GHz channels for broad coverage.
 // Node B (see main_node_b.cpp) stays parked on one fixed channel so nothing
@@ -20,6 +25,8 @@ static const uint16_t kDwellMs = 300;
 
 static uint8_t s_channel_index = 0;
 static uint32_t s_last_hop_ms = 0;
+static uint32_t s_last_ble_ms = 0;
+static BLEScan *s_ble_scan = nullptr;
 
 void setup() {
   Serial.begin(115200);
@@ -27,10 +34,34 @@ void setup() {
 
   orbit_sniffer_begin('A');
   orbit_sniffer_set_channel(kChannels[0]);
+  BLEDevice::init("");
+  s_ble_scan = BLEDevice::getScan();
+  s_ble_scan->setActiveScan(false);
+  s_ble_scan->setInterval(100);
+  s_ble_scan->setWindow(50);
   s_last_hop_ms = millis();
+  s_last_ble_ms = millis();
 }
 
 void loop() {
+  // Node B remains on the protected Wi-Fi channel while Node A briefly scans BLE.
+  if (millis() - s_last_ble_ms >= 10000) {
+    esp_wifi_set_promiscuous(false);
+    BLEScanResults *results = s_ble_scan->start(1, false);
+    if (results) {
+      int count = results->getCount();
+      for (int i = 0; i < count && i < 32; ++i) {
+        BLEAdvertisedDevice device = results->getDevice(i);
+        Serial.printf("{\"node\":\"A\",\"type\":\"ble\",\"addr\":\"%s\",\"rssi\":%d}\n",
+                      device.getAddress().toString().c_str(), device.getRSSI());
+      }
+      s_ble_scan->clearResults();
+    }
+    esp_wifi_set_promiscuous(true);
+    orbit_sniffer_set_channel(kChannels[s_channel_index]);
+    s_last_ble_ms = millis();
+    s_last_hop_ms = millis();
+  }
   if (millis() - s_last_hop_ms >= kDwellMs) {
     s_channel_index = (s_channel_index + 1) % kNumChannels;
     orbit_sniffer_set_channel(kChannels[s_channel_index]);

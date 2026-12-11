@@ -51,7 +51,7 @@ test('node charts render finite coordinates with zero, one or multiple samples',
   }
 });
 
-function renderProximity({ calibrated = true, x = 0.5, y = 1, state = 'UNKNOWN', outside = false, mapMode = 'position', survey = false } = {}) {
+function renderProximity({ calibrated = true, x = 0.5, y = 1, state = 'UNKNOWN', outside = false, mapMode = 'position', survey = false, stale = false } = {}) {
   const estimate = { bssid: 'C27AD63F15C3', x, y, rssi_a: -60, rssi_b: -65, confidence: 0.9, method: 'knn' };
   const devices = [
     { id: 'C27AD63F15C3', bssid: 'C2:7A:D6:3F:15:C3', label: 'ORBIT_SECURE', ssid: 'ORBIT_SECURE', type: 'AP', state,
@@ -62,7 +62,7 @@ function renderProximity({ calibrated = true, x = 0.5, y = 1, state = 'UNKNOWN',
       score: 40, rssi: -70, channel: 1, vendor: 'Unknown', lastSeen: 1 },
   ];
   if (survey) {
-    devices[0].reading = { rssi_a: -24, rssi_b: -65 };
+    devices[0].reading = { rssi_a: -24, rssi_b: -65, channel_a: 6, channel_b: 6, age_a_s: 1, age_b_s: stale ? 60 : 1 };
     devices[1].reading = { rssi_a: -126, rssi_b: null };
     devices.push({ id: 'BBBBBBBBBBBB', bssid: 'BB:BB:BB:BB:BB:BB', label: 'B-only AP', ssid: 'B-only AP', type: 'AP',
       state: 'UNKNOWN', score: 0, rssi: -95, channel: 6, lastSeen: 1, reading: { rssi_a: null, rssi_b: -95 } });
@@ -70,32 +70,31 @@ function renderProximity({ calibrated = true, x = 0.5, y = 1, state = 'UNKNOWN',
       state: 'UNKNOWN', score: 0, rssi: NaN, channel: 1, lastSeen: 1 });
   }
   const values = [devices, { calibrated, grid_points: calibrated ? 3 : 0, estimates: calibrated ? [estimate] : [] },
-    [{ id: 'A', status: 'LIVE', fps: 20 }, { id: 'B', status: 'OFFLINE', fps: 0 }], 'ALL', null, false, null, mapMode];
+    [{ id: 'A', status: 'LIVE', fps: 20 }, { id: 'B', status: 'OFFLINE', fps: 0 }], 'ALL', null, false, null, mapMode, '3', ''];
   let index = 0;
   const hooks = { ...React, useEffect: () => {}, useMemo: fn => fn(), useState: () => [values[index++], () => {}] };
   const Proximity = load('../src/components/Proximity.tsx', { react: hooks, '../lib/api': {}, '../lib/clientGroupingText': groupingText }).default;
   return renderToStaticMarkup(React.createElement(Proximity, { selectedDevice: null, onSelectDevice: () => {} }));
 }
 
-test('map shows measured sensors, estimated distances and all unpositioned devices', () => {
+test('map shows calibrated zones without invented metres and all unpositioned devices', () => {
   const html = renderProximity();
   assert.match(html, /Node A: Live/);
   assert.match(html, /Node B: Offline/);
-  assert.match(html, /2\.0 m measured between sensors/);
-  assert.match(html, /1\.0 m reference depth/);
-  assert.match(html, /~1\.4 m/);
+  assert.match(html, /Node reference area/);
+  assert.match(html, /3 m assumed node spacing/);
+  assert.match(html, /Calibrated zone and signal projections/);
   assert.match(html, /position-heat-C27AD63F15C3/);
   assert.match(html, /Select ORBIT_SECURE, Observed/);
   assert.match(html, /Shown devices &amp; groups \(2\)/);
   assert.match(html, /Other AP/);
-  assert.match(html, /No calibrated position available/);
   assert.doesNotMatch(html, /Select Other AP|90% confidence|NaN|Infinity/);
 });
 
-test('map uses the measured 2:1 scale and existing threat status', () => {
+test('map preserves relative position and existing threat status', () => {
   const html = renderProximity({ x: 0, y: 0.5, state: 'FLAGGED' });
-  assert.match(html, /~0\.5 m/);
-  assert.match(html, /~2\.1 m/);
+  assert.match(html, /Reference position/);
+  assert.match(html, /x 0\.00, y 0\.50/);
   assert.match(html, /Select ORBIT_SECURE, Flagged/);
   assert.match(html, /stop-color="#EF4444"/);
 });
@@ -117,16 +116,33 @@ test('out-of-range positions show live per-node signals and ages without old dis
   assert.doesNotMatch(html, /~\d|position-heat-|Select ORBIT_SECURE/);
 });
 
-test('all-device signal view includes weak and one-node observations without calibration', () => {
+test('uncalibrated signal view lists all observations without invented map positions', () => {
   const html = renderProximity({ calibrated: false, mapMode: 'signal', survey: true });
-  assert.match(html, /Named devices &amp; grouped clients/);
-  assert.match(html, /Signal ORBIT_SECURE, Both nodes/);
-  assert.match(html, /Signal Other AP, Node A only, Suspicious/);
-  assert.match(html, /Signal B-only AP, Node B only/);
-  assert.match(html, /Signal No RSSI AP, No signal level reported/);
+  assert.match(html, /Live signal field/);
+  assert.match(html, /No calibrated positions yet/);
+  assert.doesNotMatch(html, /aria-label="Signal /);
+  assert.match(html, /Other AP/);
+  assert.match(html, /B-only AP/);
+  assert.match(html, /No RSSI AP/);
   assert.match(html, /Shown devices &amp; groups \(4\)/);
   assert.match(html, /-126/);
-  assert.doesNotMatch(html, /NaN|Infinity|position-heat-|~\d/);
+  assert.doesNotMatch(html, /NaN|Infinity|position-heat-/);
+});
+
+test('old Node B signal is labeled without inventing a position', () => {
+  const html = renderProximity({ calibrated: false, mapMode: 'signal', survey: true, stale: true });
+  assert.match(html, /B -65 dBm \(old\)/);
+  assert.match(html, /No calibrated positions yet/);
+  assert.doesNotMatch(html, /aria-label="Signal ORBIT_SECURE, Fresh same-channel pair/);
+});
+
+test('fresh paired signals show only an assumed-baseline projection', () => {
+  const html = renderProximity({ calibrated: false, survey: true });
+  assert.match(html, /Select ORBIT_SECURE, projected signal zone/);
+  assert.match(html, /m along A–B \(signal projection\)/);
+  assert.doesNotMatch(html, /Select Other AP, projected signal zone/);
+  const stale = renderProximity({ calibrated: false, survey: true, stale: true });
+  assert.doesNotMatch(stale, /Select ORBIT_SECURE, projected signal zone/);
 });
 
 test('visible devices keep real SSIDs and one row per suggested group, excluding other clients', () => {

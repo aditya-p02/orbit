@@ -139,6 +139,8 @@ class AlertNarrator:
 # ---------------------------------------------------------------------------
 
 FALLBACK_NARRATIONS: dict[str, str] = {
+    "beacon_flood": "Beacon Flood: An unusually high rate of distinct beacon frames was observed from one transmitter within five seconds. This is a rate warning, not proof of intent.",
+    "probe_flood": "Probe Flood: An unusually high rate of distinct probe requests was observed from one client address within five seconds. Rotating addresses may split the count.",
     # evil twin (ssid+security+channel)
     "ssid_collision+security_downgrade+channel_mismatch": (
         "Rogue Access Point Impersonation (Evil Twin Attack): An unauthorized transmitter is broadcasting an SSID that matches a trusted network in the whitelist, but with security downgraded to open (no encryption) on the wrong channel to intercept client traffic."
@@ -153,7 +155,7 @@ FALLBACK_NARRATIONS: dict[str, str] = {
     ),
     # BLE correlation
     "ble_wifi_correlation": (
-        "Multi-Protocol Proximity Correlation (Wi-Fi + BLE Tracking): A Bluetooth Low Energy (BLE) peripheral and an unauthorized Wi-Fi transmitter show synchronized signal strength increases, indicating a physical attacker approaching the perimeter."
+        "Wi-Fi and BLE signal trends rose together. The radios may be co-located; this does not establish that they belong to one device or person."
     ),
 }
 

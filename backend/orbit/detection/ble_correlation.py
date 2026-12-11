@@ -1,11 +1,9 @@
 """
 ORBIT Stage 4 — BLE / Wi-Fi correlation.
 
-Attack scenario: an evil twin AP is physically carried by the attacker.
-As the attacker moves closer to the victim, both the Wi-Fi RSSI of the
-rogue AP and the RSSI of any BLE advertisement from the same device will
-increase together. This correlated increase in time/RSSI is a strong
-signal that the two radios belong to the same physical device.
+Wi-Fi and BLE RSSI can rise together when transmitters move closer to a
+sensor. This is weak co-movement evidence; it cannot identify one physical
+device or person.
 
 Evidence: BLE RSSI trend correlated with suspicious Wi-Fi RSSI over the
 same observation window → +15 points (same slot as the synopsis table).
@@ -13,10 +11,8 @@ same observation window → +15 points (same slot as the synopsis table).
 Implementation:
   - Session-scoped only — BLE MACs are randomized so we cannot do
     persistent identity tracking across sessions.
-  - Correlation is simple: both RSSI values trending upward (Δ > threshold)
-    within the same time window = correlation confirmed.
-  - BLE frames are emitted by the mock sniffer (Stage 4 addition) with
-    type "ble" in the JSON envelope.
+  - Both RSSI values must trend upward within the same time window.
+  - BLE frames use type "ble" in the JSON envelope.
 """
 
 from __future__ import annotations
@@ -62,7 +58,7 @@ class BLECorrelationTracker:
     """
     Call observe_wifi() for each suspicious Wi-Fi frame.
     Call observe_ble() for each BLE advertisement frame.
-    Returns EvidenceHit if correlated movement is detected for a (bssid, ble_addr) pair.
+    Returns a BSSID and EvidenceHit for each correlated (bssid, ble_addr) pair.
     Each pair fires at most once (no flooding).
     """
 
@@ -83,7 +79,7 @@ class BLECorrelationTracker:
         ble_addr: str,
         rssi: int,
         ts: float | None = None,
-    ) -> list[EvidenceHit]:
+    ) -> list[tuple[str, EvidenceHit]]:
         """
         Process a BLE frame. Check if any suspicious Wi-Fi BSSID has a
         correlated RSSI trend. Returns EvidenceHit list (empty if no correlation).
@@ -95,7 +91,7 @@ class BLECorrelationTracker:
         if ble_trend is None or ble_trend < _RSSI_TREND_THRESHOLD:
             return []
 
-        hits: list[EvidenceHit] = []
+        hits: list[tuple[str, EvidenceHit]] = []
 
         for wifi_bssid, wifi_series in self._wifi.items():
             key = (wifi_bssid, ble_addr)
@@ -104,17 +100,17 @@ class BLECorrelationTracker:
             wifi_trend = wifi_series.trend()
             if wifi_trend is None or wifi_trend < _RSSI_TREND_THRESHOLD:
                 continue
-            # correlation confirmed
+            # One directional trend alone cannot establish shared hardware.
             self._fired.add(key)
-            hits.append(EvidenceHit(
+            hits.append((wifi_bssid, EvidenceHit(
                 rule="ble_wifi_correlation",
                 points=15,
                 detail=(
                     f"BLE device {ble_addr} and Wi-Fi rogue AP {wifi_bssid} "
                     f"show correlated RSSI increase over {_CORRELATION_WINDOW_S:.0f}s "
-                    f"(Wi-Fi Δ={wifi_trend:+.0f} dBm, BLE Δ={ble_trend:+.0f} dBm) — "
-                    f"likely the same physical device (attacker moving closer)."
+                    f"(Wi-Fi Δ={wifi_trend:+.0f} dBm, BLE Δ={ble_trend:+.0f} dBm); "
+                    f"possible co-movement, not a confirmed shared device."
                 ),
-            ))
+            )))
 
         return hits

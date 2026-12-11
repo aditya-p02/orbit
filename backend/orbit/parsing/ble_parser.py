@@ -31,7 +31,7 @@ from typing import Any
 
 
 # Required fields for a valid BLE envelope
-_REQUIRED = {"type", "addr", "rssi"}
+_REQUIRED = {"type", "node", "addr", "rssi"}
 
 
 @dataclass
@@ -62,6 +62,9 @@ def _normalize_mac(raw: str) -> str:
     # handle packed hex with no separators: AABBCCDDEEFF → AA:BB:CC:DD:EE:FF
     if ":" not in cleaned and len(cleaned) == 12:
         cleaned = ":".join(cleaned[i:i+2] for i in range(0, 12, 2))
+    if len(cleaned.split(":")) != 6 or any(len(part) != 2 for part in cleaned.split(":")):
+        raise ValueError("invalid BLE address")
+    int(cleaned.replace(":", ""), 16)
     return cleaned
 
 
@@ -86,6 +89,8 @@ def parse_ble_frame(
 
         address = _normalize_mac(str(envelope["addr"]))
         node_id = str(envelope.get("node", "?"))
+        if node_id not in ("A", "B"):
+            return _bad_frame(laptop_recv_ts, "invalid node")
 
         try:
             rssi = int(envelope["rssi"])

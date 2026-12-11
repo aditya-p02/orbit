@@ -1,5 +1,53 @@
 # ORBIT Completion Plan
 
+## Temporary Node B reconnection — 11 December 2026
+
+- Laptop B first had Wi-Fi address `10.32.18.25` while Laptop A was `10.85.41.250` on `ORBIT_SECURE`, so TCP 9001 was unreachable. After both joined the same hotspot, Laptop B connected from `10.85.41.25`.
+- Both nodes were `LIVE`; the short check showed 15,385 Node A frames and 3,979 Node B frames, zero queue depth, and an established TCP connection. The temporary subnet firewall rule was replaced with a rule for `10.85.41.25` only.
+- This confirms transport for the temporary laptop. The hotspot was on Wi-Fi channel 11 while Node B's last flashed home-channel setting was 6, so protected-channel capture and adaptive focus still require the updated Node B firmware configured for the actual channel.
+- A later check on 11 December found the same hotspot on channel 6. The software and firmware source defaults now use 6, matching Node B's last flashed home channel. The focus command still needs the updated Node B image; recheck the hotspot channel before flashing and starting the final run.
+
+## Adaptive proximity software — 11 December 2026
+
+- A Node A suspicious-AP alert on a non-home channel now sends a ten-second focus command to Node B over the existing TCP/USB path. The updated Node B firmware returns to its protected home channel automatically; the host limits automatic focus to once per 30 seconds. Local USB Node B uses the same command.
+- Calibration and position estimates are channel-specific. Readings from different channels, or from a channel without at least three measured points, cannot produce a position. The dashboard shows relative calibrated zones and signal values rather than an unmeasured metre distance.
+- The authenticated calibration collector can request 15-second focus windows while recording a marked point. This requires `ORBIT_LOCATION_CALIBRATION_ENABLED=true`, the final layout, the updated Node B firmware, and the updated forwarder ZIP.
+- The proximity screen now uses a portrait signal field and portrait calibrated-position view. It labels both sensors' live status, fades readings older than five seconds, and draws a paired signal only for fresh observations on the same channel. The device list and calibration state remain usable on a narrow screen.
+- Software checks: 135 backend tests passed with one existing skip; 14 dashboard tests and the production build passed; Node B focus/automatic-return logic passed its host-compiled test. The main-laptop pipeline was restarted with these changes and Node A is `LIVE`; Node B remains `OFFLINE` until connected. Physical focus, channel-specific calibration, and the final second-laptop run are still unverified.
+
+## Main-laptop software verification — 11 December 2026
+
+- Backend: 128 passed, one pre-existing skip. Dashboard: 13 passed; production build passed. Lint completed with non-blocking warnings. `git diff --check` passed.
+- The main-laptop API and dashboard remain active. Node A is `LIVE` and continues to ingest frames; the TCP 9001 receiver is listening. Node B is `OFFLINE` after the temporary Windows laptop disconnected.
+- The refreshed Windows ZIP passes archive integrity and matches its three source files byte for byte. It has not yet been exercised on the final Laptop B.
+- A fresh firmware build was attempted, but PlatformIO's toolchain download stalled and was stopped before compilation. Earlier Node A firmware was built, flashed, and verified on the board; this attempt provides no new firmware-build evidence.
+
+## Temporary two-laptop smoke check — 11 December 2026
+
+- Node A on the permanent main laptop and Node B on a temporary Windows laptop both reached `LIVE` through the real USB-to-TCP path. Node B delivered more than 8,000 accepted frames in the short run; the queue stayed empty and fresh paired RSSI was available for the protected AP.
+- The Windows CP2102 initially had a driver error. After its COM port worked, Laptop A's firewall blocked TCP 9001; a rule restricted to the temporary laptop's current IP allowed the connection. The main laptop's IP changed with the hotspot, so the Windows launcher asks for the current IP rather than embedding one.
+- Three beacon-flood alerts coincided with the first Node B connection after a network outage. Buffered serial data is the leading explanation, not a proven cause. Both Windows and Python forwarders now discard buffered data on reconnect. The updated Windows ZIP still needs a run on the final Laptop B.
+- The temporary Windows laptop disconnected after the smoke check. The long two-node stability run, physical reconnect test, controlled real EAPOL scenario, calibrated map walk, and final-laptop demonstration remain open. Keep the temporary laptop out of the final acceptance claim.
+
+## Software check — 10 December 2026
+
+- Backend: 126 tests passed, one preexisting test skipped because its saved pre-feature source is absent.
+- Dashboard: production build and 13 component/regression tests passed.
+- Mock pipeline: Karma and evil-twin alerts appeared; a local API run reported both mock nodes live with zero queue drops or malformed lines. After flood detection was added, accelerated mock beacons were paced at real-time rates; the repeat run raised no false beacon-flood alerts.
+- Node B receiver: localhost TCP reconnect and ingestion passed. The Laptop B forwarder had a stray leading backtick that prevented startup; after removal, a pseudo-serial-port-to-TCP smoke test passed.
+- BLE: canonical `addr` envelope reaches ingestion and detection; correlation applies once to the observed suspicious Wi-Fi AP. Node A now has a passive BLE scan scheduler, with a one-second Wi-Fi capture pause every ten seconds. This firmware revision still needs compilation and physical validation.
+- Beacon and probe flood: source-rate evidence, cross-node duplicate suppression, and focused positive/negative tests are in place.
+- At this checkpoint the boards were disconnected, so the new BLE revision, real EAPOL, two-laptop transport, calibrated proximity, 30-minute stability, and a full live demo had not been verified.
+
+## Node A hardware check — 11 December 2026
+
+- Confirmed the connected ESP32-D0WD-V3 as Node A and flashed the BLE-enabled firmware at 115200 baud. PlatformIO verified the written image hash. The combined image needs Node A's 3 MB app partition.
+- Live serial output covered Wi-Fi channels 1–11 and included valid BLE advertisements. The bulk-reading serial source accepted 264 Wi-Fi and eight BLE records in a 25-second sample with zero malformed lines.
+- In a 35-second hardware/API run, Node A was `LIVE`, Node B correctly `OFFLINE`, 531 frames were accepted, and malformed lines, queue drops, and shutdown queue depth were zero. BLE observation rows were stored in SQLite.
+- The live dashboard displayed Node A health and current AP, client, and BLE devices. Backend tests: 127 passed, one preexisting skip. Dashboard build and 13 tests passed.
+- The 30-minute passive Node A hardware/API run completed: 21,615 accepted frames, 617 stored BLE observations, zero queue drops, and an empty shutdown queue. Node A stayed `LIVE` at each periodic health check. Three malformed serial lines remain unexplained, so the strict zero-malformed criterion is open.
+- Real EAPOL, Node B with the second laptop, proximity calibration, and a full two-node demo still require the relevant physical setup.
+
 ## Live-data cleanup — completed 28 November 2026
 
 - [x] The `/devices` API defaults to devices heard within the last 300 seconds.
@@ -11,7 +59,7 @@
 - [x] `ORBIT_DB_PATH` now selects the configured database, preventing isolated mock/test runs from contaminating the live database.
 - [x] Existing demo scan history was backed up to `backend/orbit.db.pre-live-cleanup-2026-11-28`, then cleared. The real `Aditya's A36` whitelist entry was retained.
 - [x] Python compilation, lifecycle assertions, and the dashboard production build pass.
-- [ ] Restart the already-running hardware pipeline so it loads this revision, then repeat the final browser check. The agent sandbox did not expose `/dev/ttyUSB0` or `/dev/ttyUSB1`, while the host pipeline continued writing current RF observations, so USB validation must be performed from the host terminal.
+- [x] Restarted the hardware pipeline with the live-data cleanup revision; the 11 December main-laptop run reports Node A `LIVE` and the dashboard/API are reachable. Physical Node B acceptance remains listed above.
 
 The active-device, retention, and node-offline windows can be changed with `ORBIT_DEVICE_ACTIVE_WINDOW_S`, `ORBIT_DEVICE_RETENTION_S`, and `ORBIT_NODE_OFFLINE_AFTER_S`. The explicit backend `--mode mock` remains available as an isolated test mode; it is never used as a live dashboard fallback.
 

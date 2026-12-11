@@ -23,7 +23,18 @@ def make_calibration_router(current_user):
         ta, tb = tracker._updated_a.get(normalized), tracker._updated_b.get(normalized)
         now = time.time()
         return {"address": normalized, "ready": normalized in tracker.ready_bssids(now),
-                "nodes": {"A": {"rssi": a, "timestamp": ta, "age_s": now - ta if ta else None},
-                          "B": {"rssi": b, "timestamp": tb, "age_s": now - tb if tb else None}}}
+                "nodes": {"A": {"rssi": a, "channel": tracker._channel_a.get(normalized), "timestamp": ta, "age_s": now - ta if ta else None},
+                          "B": {"rssi": b, "channel": tracker._channel_b.get(normalized), "timestamp": tb, "age_s": now - tb if tb else None}}}
+
+    @router.post("/focus/{channel}")
+    def focus(channel: int, request: Request):
+        if not CALIBRATION_ENABLED:
+            raise HTTPException(403, "Enable calibration mode before manual channel focus")
+        if not 1 <= channel <= 11:
+            raise HTTPException(422, "Channel must be 1 through 11")
+        source = getattr(getattr(request.app.state, "pipeline", None), "node_b_source", None)
+        if source is None or not source.send_command(f"FOCUS {channel} 15000"):
+            raise HTTPException(503, "Node B control connection is unavailable")
+        return {"channel": channel, "duration_s": 15}
 
     return router

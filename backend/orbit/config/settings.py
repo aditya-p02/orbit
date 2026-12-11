@@ -53,6 +53,8 @@ SCORE_KARMA_UNTRUSTED_SSID  = int(os.environ.get("ORBIT_SCORE_KARMA_UNTRUSTED_SS
 # Stage 2 — WPA handshake capture
 SCORE_HANDSHAKE_DEAUTH      = int(os.environ.get("ORBIT_SCORE_HANDSHAKE_DEAUTH", "25"))
 SCORE_HANDSHAKE_EAPOL       = int(os.environ.get("ORBIT_SCORE_HANDSHAKE_EAPOL",  "30"))
+SCORE_BEACON_FLOOD          = int(os.environ.get("ORBIT_SCORE_BEACON_FLOOD", "40"))
+SCORE_PROBE_FLOOD           = int(os.environ.get("ORBIT_SCORE_PROBE_FLOOD", "40"))
 
 # ---------------------------------------------------------------------------
 # Alert thresholds (match submitted synopsis)
@@ -93,6 +95,9 @@ KARMA_WINDOW_S           = float(os.environ.get("ORBIT_KARMA_WINDOW_S", "30"))
 # Deauth burst: N frames within window
 DEAUTH_BURST_COUNT  = int(os.environ.get("ORBIT_DEAUTH_BURST_COUNT", "3"))
 DEAUTH_BURST_WINDOW = float(os.environ.get("ORBIT_DEAUTH_BURST_WINDOW", "5"))
+FLOOD_WINDOW_S = float(os.environ.get("ORBIT_FLOOD_WINDOW_S", "5"))
+BEACON_FLOOD_COUNT = int(os.environ.get("ORBIT_BEACON_FLOOD_COUNT", "80"))
+PROBE_FLOOD_COUNT = int(os.environ.get("ORBIT_PROBE_FLOOD_COUNT", "50"))
 
 # EAPOL must arrive within this many seconds of a deauth burst
 EAPOL_WINDOW_S = float(os.environ.get("ORBIT_EAPOL_WINDOW_S", "15"))
@@ -135,6 +140,8 @@ EVIDENCE_WEIGHT_TABLE = [
     {"rule": "karma_untrusted_ssid",  "points": SCORE_KARMA_UNTRUSTED_SSID, "category": "Rule-based",  "stage": 2},
     {"rule": "handshake_deauth_burst","points": SCORE_HANDSHAKE_DEAUTH,     "category": "Rule-based",  "stage": 2},
     {"rule": "handshake_eapol_capture","points": SCORE_HANDSHAKE_EAPOL,     "category": "Rule-based",  "stage": 2},
+    {"rule": "beacon_flood",          "points": SCORE_BEACON_FLOOD,       "category": "Rule-based",  "stage": 1},
+    {"rule": "probe_flood",           "points": SCORE_PROBE_FLOOD,        "category": "Rule-based",  "stage": 1},
     {"rule": "ble_wifi_correlation",  "points": SCORE_BLE_CORRELATION,      "category": "Contextual",  "stage": 4},
     {"rule": "rssi_anomaly_zscore",   "points": SCORE_AI_ANOMALY,           "category": "AI-assisted", "stage": 4},
 ]

@@ -1,4 +1,4 @@
-`#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 ORBIT — Node B serial forwarder (Laptop B on demo day).
 
@@ -19,6 +19,7 @@ Status printed every 10 seconds.
 from __future__ import annotations
 
 import argparse
+import select
 import socket
 import sys
 import time
@@ -62,10 +63,27 @@ def run(port: str, host: str, dest_port: int, baud: int) -> None:
                     time.sleep(3)
 
             # --- forward loop ---
+            ser.reset_input_buffer()  # stale frames would look like a live flood after reconnect
+            discard_first = True
+            command_buf = b""
             while True:
                 try:
+                    if select.select([sock], [], [], 0)[0]:
+                        chunk = sock.recv(64)
+                        if not chunk:
+                            raise ConnectionResetError("Laptop A closed the connection")
+                        command_buf += chunk
+                        if len(command_buf) > 64:
+                            command_buf = b""
+                        while b"\n" in command_buf:
+                            command, command_buf = command_buf.split(b"\n", 1)
+                            if command == b"HOME" or (command.startswith(b"FOCUS ") and len(command) <= 24):
+                                ser.write(command + b"\n")
                     line = ser.readline()
                     if not line:
+                        continue
+                    if discard_first:
+                        discard_first = False  # opening mid-record can leave one partial line
                         continue
                     line = line.strip()
                     if not line:

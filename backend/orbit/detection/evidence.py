@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 
 from orbit.parsing.frame_parser import ParsedFrame
 from orbit.detection.whitelist import Whitelist
+from orbit.config.settings import (FLOOD_WINDOW_S, BEACON_FLOOD_COUNT,
+                                   PROBE_FLOOD_COUNT, SCORE_BEACON_FLOOD, SCORE_PROBE_FLOOD)
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +113,38 @@ class DeauthTracker:
         key = (bssid, client_mac)
         cutoff = ts - _DEAUTH_WINDOW_S
         return len([t for t in self._events.get(key, []) if t >= cutoff])
+
+
+class ManagementFloodTracker:
+    """Count distinct transmitted beacon/probe frames within a short window."""
+
+    def __init__(self) -> None:
+        self.events: dict[tuple[int, str], list[float]] = defaultdict(list)
+        self.seen: dict[tuple[int, str, int], float] = {}
+
+    def observe(self, frame: ParsedFrame, ts: float) -> EvidenceHit | None:
+        if frame.subtype not in (0x04, 0x08):
+            return None
+        cutoff = ts - FLOOD_WINDOW_S
+        self.seen = {key: seen_at for key, seen_at in self.seen.items() if seen_at >= cutoff}
+        for key in list(self.events):
+            self.events[key] = [t for t in self.events[key] if t >= cutoff]
+            if not self.events[key]:
+                del self.events[key]
+        source = frame.addr2.upper().replace(":", "")
+        copy = (frame.subtype, source, frame.seq_num)
+        if copy in self.seen:
+            return None
+        self.seen[copy] = ts
+        # shortcut: per-source counts miss MAC rotation, expand only with measured capture evidence.
+        key = (frame.subtype, source)
+        self.events[key].append(ts)
+        threshold = BEACON_FLOOD_COUNT if frame.subtype == 0x08 else PROBE_FLOOD_COUNT
+        if len(self.events[key]) < threshold:
+            return None
+        name = "beacon" if frame.subtype == 0x08 else "probe"
+        return EvidenceHit(f"{name}_flood", SCORE_BEACON_FLOOD if name == "beacon" else SCORE_PROBE_FLOOD,
+                           f"{len(self.events[key])} distinct {name} frames from {source} in {FLOOD_WINDOW_S:g} seconds")
 
 
 # ---------------------------------------------------------------------------

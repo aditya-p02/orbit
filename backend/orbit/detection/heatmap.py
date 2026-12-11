@@ -37,6 +37,7 @@ class GridPoint(NamedTuple):
     y: float        # normalised 0.0 – 1.0 (fraction of room height)
     rssi_a: int     # RSSI from Node A at this calibration point
     rssi_b: int     # RSSI from Node B at this calibration point
+    channel: int = 0  # 0 means legacy/unknown; never reuse it for a measured channel
 
 
 @dataclass
@@ -56,19 +57,22 @@ def _ensure_calibration_table(conn: sqlite3.Connection | None = None) -> None:
             y        REAL NOT NULL,
             rssi_a   INTEGER NOT NULL,
             rssi_b   INTEGER NOT NULL,
+            channel  INTEGER NOT NULL DEFAULT 0,
             label    TEXT,
             added_at REAL NOT NULL
         )
     """)
+    if "channel" not in {row[1] for row in conn.execute("PRAGMA table_info(calibration_grid)")}:
+        conn.execute("ALTER TABLE calibration_grid ADD COLUMN channel INTEGER NOT NULL DEFAULT 0")
     conn.commit()
 
 
 def load_grid(conn: sqlite3.Connection) -> list[GridPoint]:
     _ensure_calibration_table(conn)
     rows = conn.execute(
-        "SELECT x, y, rssi_a, rssi_b FROM calibration_grid"
+        "SELECT x, y, rssi_a, rssi_b, channel FROM calibration_grid"
     ).fetchall()
-    return [GridPoint(r["x"], r["y"], r["rssi_a"], r["rssi_b"]) for r in rows]
+    return [GridPoint(r["x"], r["y"], r["rssi_a"], r["rssi_b"], r["channel"]) for r in rows]
 
 
 def add_calibration_point(
@@ -76,11 +80,14 @@ def add_calibration_point(
     x: float, y: float,
     rssi_a: int, rssi_b: int,
     label: str | None = None,
+    channel: int = 0,
 ) -> None:
+    if not 0 <= channel <= 11:
+        raise ValueError("calibration channel must be 1–11, or 0 for legacy data")
     _ensure_calibration_table(conn)
     conn.execute(
-        "INSERT INTO calibration_grid (x, y, rssi_a, rssi_b, label, added_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (x, y, rssi_a, rssi_b, label, time.time()),
+        "INSERT INTO calibration_grid (x, y, rssi_a, rssi_b, label, added_at, channel) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (x, y, rssi_a, rssi_b, label, time.time(), channel),
     )
     conn.commit()
 
@@ -135,20 +142,24 @@ class LocationTracker:
         self._rssi_b: dict[str, int] = {}
         self._updated_a: dict[str, float] = {}
         self._updated_b: dict[str, float] = {}
+        self._channel_a: dict[str, int] = {}
+        self._channel_b: dict[str, int] = {}
 
     @staticmethod
     def _norm(bssid: str) -> str:
         return bssid.upper().replace(":", "").replace("-", "")
 
-    def update_rssi(self, bssid: str, node_id: str, rssi: int, ts: float | None = None) -> None:
+    def update_rssi(self, bssid: str, node_id: str, rssi: int, ts: float | None = None, channel: int = 0) -> None:
         bssid = self._norm(bssid)
         ts = ts if ts is not None else time.time()
         if node_id == "A":
             self._rssi_a[bssid] = rssi
             self._updated_a[bssid] = ts
+            self._channel_a[bssid] = channel
         elif node_id == "B":
             self._rssi_b[bssid] = rssi
             self._updated_b[bssid] = ts
+            self._channel_b[bssid] = channel
 
     def ready_bssids(
         self,
@@ -161,9 +172,15 @@ class LocationTracker:
         for bssid in self._rssi_a.keys() & self._rssi_b.keys():
             ta = self._updated_a[bssid]
             tb = self._updated_b[bssid]
-            if now - ta <= max_age_s and now - tb <= max_age_s and abs(ta - tb) <= max_skew_s:
+            if (now - ta <= max_age_s and now - tb <= max_age_s and abs(ta - tb) <= max_skew_s
+                    and self._channel_a.get(bssid) == self._channel_b.get(bssid)):
                 ready.append(bssid)
         return ready
+
+    def channel(self, bssid: str) -> int | None:
+        bssid = self._norm(bssid)
+        a, b = self._channel_a.get(bssid), self._channel_b.get(bssid)
+        return a if a is not None and a == b else None
 
     def readings(self, bssid: str) -> tuple[int | None, int | None]:
         bssid = self._norm(bssid)

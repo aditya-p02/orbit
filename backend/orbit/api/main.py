@@ -336,7 +336,7 @@ async def get_heatmap(request: Request, _user: str = Depends(current_user)) -> d
     conn = _gc()
     grid = load_grid(conn)
 
-    calibrated = len(grid) >= 3
+    calibrated = any(sum(point.channel == channel for point in grid) >= 3 for channel in range(1, 12))
     estimates = []
     readings = []
     tracker = engine.heatmap
@@ -348,17 +348,24 @@ async def get_heatmap(request: Request, _user: str = Depends(current_user)) -> d
             continue
         rssi_a, rssi_b = tracker.readings(bssid)
         row = {"bssid": bssid, "rssi_a": rssi_a, "rssi_b": rssi_b,
+               "channel_a": tracker._channel_a.get(bssid), "channel_b": tracker._channel_b.get(bssid),
                "age_a_s": round(now - ta, 1) if ta is not None else None,
                "age_b_s": round(now - tb, 1) if tb is not None else None}
         readings.append(row)
+        channel = tracker.channel(bssid)
+        channel_grid = [point for point in grid if point.channel == channel] if channel else []
         if not calibrated:
             row["position_status"] = "not_calibrated"
         elif LOCATION_TARGET and bssid != LOCATION_TARGET:
             row["position_status"] = "uncalibrated_device"
+        elif channel is None and row["channel_a"] and row["channel_b"]:
+            row["position_status"] = "different_channels"
         elif bssid not in ready:
             row["position_status"] = "waiting_for_nodes"
+        elif len(channel_grid) < 3:
+            row["position_status"] = "uncalibrated_channel"
         else:
-            est = tracker.estimate(bssid, grid)
+            est = tracker.estimate(bssid, channel_grid)
             if est is None:
                 row["position_status"] = "outside_calibration"
                 continue

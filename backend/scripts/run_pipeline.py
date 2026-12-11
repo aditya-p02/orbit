@@ -53,7 +53,7 @@ from orbit.config.settings import (
 )
 
 
-def make_on_alert(loop: asyncio.AbstractEventLoop | None, pipeline_state=None):
+def make_on_alert(loop: asyncio.AbstractEventLoop | None, pipeline_state=None, on_focus=None):
     """
     Returns the callback passed to DetectionEngine(on_alert=...).
     Persists every alert to SQLite, updates the device row,
@@ -62,6 +62,8 @@ def make_on_alert(loop: asyncio.AbstractEventLoop | None, pipeline_state=None):
     from orbit.api.main import _push_alert, _push_device, _push_timeline_event
 
     def on_alert(dev, hits, frame, narration=None):
+        if on_focus:
+            on_focus(dev, frame)
         conn = get_conn()
         ts = frame.laptop_recv_ts or time.time()
 
@@ -116,6 +118,27 @@ def make_on_alert(loop: asyncio.AbstractEventLoop | None, pipeline_state=None):
     return on_alert
 
 
+def make_focus_callback(source: FrameSource, home_channel: int):
+    """Briefly place Node B on Node A's suspicious AP channel, then firmware returns home."""
+    last_focus = float("-inf")
+
+    def focus(dev, frame):
+        nonlocal last_focus
+        channel = getattr(frame, "channel_reported", 0)
+        now = time.monotonic()
+        if (getattr(frame, "node_id", None) != "A"
+                or getattr(frame, "subtype", None) not in (5, 8)
+                or getattr(dev, "device_type", None) != "AP"
+                or channel not in range(1, 12) or channel == home_channel
+                or now - last_focus < 30):
+            return
+        if source.send_command(f"FOCUS {channel} 10000"):
+            last_focus = now
+            print(f"[ORBIT] Node B focusing channel {channel} for 10s after Node A alert")
+
+    return focus
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="ORBIT pipeline runner")
     p.add_argument("--evil-twin-at", type=float, default=10.0)
@@ -132,8 +155,12 @@ def main() -> None:
                    help="Node B serial port (or ORBIT_NODE_B_PORT); omit to use TCP")
     p.add_argument("--node-b-network-port", type=int, default=NODE_B_NETWORK_PORT,
                    help="TCP listen port when Node B is forwarded over the network")
+    p.add_argument("--node-b-home-channel", type=int, default=6,
+                   help="Node B firmware's protected channel (default 6; verify before demo)")
     p.add_argument("--serial-baud", type=int, default=SERIAL_BAUD)
     args = p.parse_args()
+    if not 1 <= args.node_b_home_channel <= 11:
+        p.error("--node-b-home-channel must be 1 through 11")
 
     print(f"[ORBIT] mode={args.mode}  speed={args.speed}x  evil-twin-at={args.evil_twin_at}s"
           f"  duration={'forever' if args.duration == 0 else f'{args.duration}s'}"
@@ -196,12 +223,13 @@ def main() -> None:
 
         pipeline_state = PipelineState()
         app.state.pipeline = pipeline_state
+        pipeline_state.node_b_source = sources[1] if args.mode == "hardware" else None
 
         # load persisted whitelist
         pipeline_state.whitelist = wl
 
         # run uvicorn in its own thread with its own event loop
-        config = uvicorn.Config(app, host="0.0.0.0", port=args.port, log_level="warning")
+        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning")
         server = uvicorn.Server(config)
 
         def run_api():
@@ -219,9 +247,13 @@ def main() -> None:
         print(f"[ORBIT] API running at http://localhost:{args.port}")
 
     # --- detection engine ---
+    on_focus = make_focus_callback(sources[1], args.node_b_home_channel) if args.mode == "hardware" else None
     engine = DetectionEngine(
         whitelist=wl,
-        on_alert=make_on_alert(api_loop, pipeline_state) if args.api else None,
+        on_alert=make_on_alert(api_loop, pipeline_state, on_focus) if args.api or on_focus else None,
+        on_ble=lambda frame: q.insert_ble_observation(
+            get_conn(), address=frame.address, rssi=frame.rssi, ts=frame.laptop_recv_ts,
+        ),
     )
     if pipeline_state:
         pipeline_state.engine = engine

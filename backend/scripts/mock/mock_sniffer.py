@@ -99,13 +99,8 @@ def emit_ble(node_id: str, address: str, rssi: int) -> None:
     line = {
         "node": node_id,
         "type": "ble",
-        "address": address,
+        "addr": address,
         "rssi": rssi,
-        "timestamp": time.time(),
-        # required fields for ingestion (ble frames skip the frame parser path)
-        "ch": 0, "subtype": 0xFE, "seq": 0,
-        "a1": "", "a2": address.replace(":", "").upper(), "a3": "",
-        "len": 0, "data": "",
     }
     sys.stdout.write(json.dumps(line) + "\n")
     sys.stdout.flush()
@@ -169,6 +164,7 @@ def run(node_id: str, evil_twin_at: float, speed: float, seed: int) -> None:
     eapol_seq = 0
 
     start = time.monotonic()
+    last_beacon_ms = -BEACON_PERIOD_MS
     last_probe_ms = -PROBE_PERIOD_MS
     last_deauth_burst_ms = -DEAUTH_BURST_PERIOD_MS
     last_karma_resp_ms: dict[str, int] = {}  # ssid -> last ms emitted
@@ -186,8 +182,9 @@ def run(node_id: str, evil_twin_at: float, speed: float, seed: int) -> None:
 
         # --- AP beacons (with ±10ms jitter) ---
         jitter = jitter_ms(rng)
-        beacon_phase = (elapsed_ms + jitter) % BEACON_PERIOD_MS
-        if beacon_phase < TICK_MS:
+        real_elapsed_ms = int((time.monotonic() - start) * 1000)
+        if real_elapsed_ms + jitter - last_beacon_ms >= BEACON_PERIOD_MS:
+            last_beacon_ms = real_elapsed_ms
             for ap in world.ALL_APS:
                 if elapsed_s < ap.active_after_s:
                     continue  # not yet active

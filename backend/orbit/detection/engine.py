@@ -17,6 +17,7 @@ import time
 from queue import Queue, Empty
 
 from orbit.parsing.frame_parser import ParsedFrame, parse_frame
+from orbit.parsing.ble_parser import ParsedBLEFrame, parse_ble_frame
 from orbit.ingestion.serial_reader import IngestedFrame, IngestionQueue
 from orbit.detection.whitelist import Whitelist, build_default_whitelist
 from orbit.detection.state_machine import DeviceRegistry, TrustState
@@ -28,6 +29,7 @@ from orbit.detection.evidence import (
     check_security_downgrade,
     check_channel_mismatch,
     check_rssi_anomaly,
+    ManagementFloodTracker,
 )
 from orbit.detection.karma import KarmaTracker
 from orbit.detection.handshake import HandshakeDetector
@@ -55,17 +57,20 @@ class DetectionEngine:
         self,
         whitelist: Whitelist | None = None,
         on_alert=None,  # optional callback(device, hits, frame) — used by API (Stage 3)
+        on_ble=None,
     ) -> None:
         self.whitelist = whitelist or build_default_whitelist()
         self.registry  = DeviceRegistry()
         self.baseline  = BaselineStore()
         self.deauth    = DeauthTracker()
+        self.flood     = ManagementFloodTracker()
         self.karma     = KarmaTracker(self.whitelist)
         self.handshake = HandshakeDetector()
         self.ble       = BLECorrelationTracker()
         self.heatmap   = LocationTracker()
         self.narrator  = AlertNarrator()
         self.on_alert  = on_alert
+        self.on_ble    = on_ble
 
         self._frames_processed = 0
         self._alerts_raised    = 0
@@ -118,6 +123,26 @@ class DetectionEngine:
     # ------------------------------------------------------------------
 
     def _process(self, item: "ParsedFrame | dict | IngestedFrame") -> None:
+        envelope = item.envelope if isinstance(item, IngestedFrame) else item if isinstance(item, dict) else None
+        if envelope is not None and envelope.get("type") == "ble":
+            ts = item.laptop_recv_ts if isinstance(item, IngestedFrame) else time.time()
+            ble_frame = parse_ble_frame(envelope, ts)
+            if not ble_frame.parse_ok:
+                return
+            self._frames_processed += 1
+            dev = self.registry.get_or_create(
+                bssid=ble_frame.address, ssid=ble_frame.name or "BLE Peripheral",
+                device_type="BLE", channel=0, rssi=ble_frame.rssi,
+            )
+            dev.last_seen = ts
+            dev.rssi = ble_frame.rssi
+            for bssid, hit in self.ble.observe_ble(ble_frame.address, ble_frame.rssi, ts):
+                wifi_dev = self.registry.get_or_create(bssid=bssid, ssid="")
+                if wifi_dev.state in (TrustState.SUSPICIOUS, TrustState.FLAGGED):
+                    self._apply_hits(bssid, wifi_dev.ssid, ble_frame, [hit], ts)
+            if self.on_ble:
+                self.on_ble(ble_frame)
+            return
         # accept IngestedFrame from ingestion queue, raw envelope dict, or pre-parsed frame
         if isinstance(item, IngestedFrame):
             frame = parse_frame(item.envelope, item.laptop_recv_ts)
@@ -132,32 +157,6 @@ class DetectionEngine:
         self._frames_processed += 1
         ts = frame.laptop_recv_ts or time.time()
 
-        # --- BLE advertisement frames (Stage 4) ---
-        if isinstance(item, IngestedFrame) and item.envelope.get("type") == "ble":
-            addr  = item.envelope.get("address", "")
-            rssi  = item.envelope.get("rssi", -100)
-            if addr:
-                ble_dev = self.registry.get_or_create(
-                    bssid=addr,
-                    ssid="BLE Tracking Beacon",
-                    device_type="BLE",
-                    channel=0,
-                    rssi=rssi,
-                    vendor="BLE Peripheral",
-                )
-                ble_dev.last_seen = ts
-                ble_dev.rssi = rssi
-
-            self.ble.observe_ble(addr, rssi, ts)
-            # check if any flagged BSSID correlates with this BLE device
-            for dev in self.registry.all_devices():
-                if dev.state.value not in ("Suspicious", "Flagged"):
-                    continue
-                hits = self.ble.observe_ble(addr, rssi, ts)
-                for hit in hits:
-                    self._apply_hits(dev.bssid, dev.ssid or "", frame, [hit], ts)
-            return
-
         # --- Track client devices from probe requests / client transmissions ---
         client_mac = (frame.addr2 or "").upper().replace(":", "")
         if client_mac and not client_mac.startswith("FF") and client_mac != (frame.addr3 or "").upper().replace(":", ""):
@@ -171,7 +170,11 @@ class DetectionEngine:
                 )
                 c_dev.last_seen = ts
                 c_dev.rssi = frame.rssi
-                self.heatmap.update_rssi(client_mac, frame.node_id, frame.rssi, ts)
+                self.heatmap.update_rssi(client_mac, frame.node_id, frame.rssi, ts, frame.channel_reported)
+
+        flood_hit = self.flood.observe(frame, ts)
+        if flood_hit:
+            self._apply_hits(frame.addr2, frame.ssid or "", frame, [flood_hit], ts)
 
         # --- EAPOL frames: handshake detection (Stage 2) ---
         if frame.is_eapol:
@@ -196,7 +199,7 @@ class DetectionEngine:
             dev.last_seen = ts
             dev.rssi = frame.rssi
             dev.channel = frame.ds_channel or frame.channel_reported
-            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
+            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts, frame.channel_reported)
             self.baseline.update(
                 bssid=frame.addr3,
                 ssid=frame.ssid,
@@ -230,7 +233,7 @@ class DetectionEngine:
             )
             dev.last_seen = ts
             dev.rssi = frame.rssi
-            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
+            self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts, frame.channel_reported)
             if karma_hits:
                 self._apply_hits(frame.addr3, frame.ssid, frame, karma_hits, ts)
             return
@@ -254,7 +257,7 @@ class DetectionEngine:
         dev.last_seen = ts
         dev.rssi = frame.rssi
         dev.channel = frame.ds_channel or frame.channel_reported
-        self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts)
+        self.heatmap.update_rssi(frame.addr3, frame.node_id, frame.rssi, ts, frame.channel_reported)
 
         hits: list[EvidenceHit] = []
         already_fired = {rule for rule, _ in dev.evidence}
@@ -271,6 +274,8 @@ class DetectionEngine:
 
         if hits:
             self._apply_hits(frame.addr3, frame.ssid, frame, hits, ts)
+        if dev.state in (TrustState.SUSPICIOUS, TrustState.FLAGGED):
+            self.ble.observe_wifi(dev.bssid, frame.rssi, ts)
 
     # ------------------------------------------------------------------
     # Shared hit-application logic
@@ -280,11 +285,12 @@ class DetectionEngine:
         self,
         bssid: str,
         ssid: str,
-        frame: "ParsedFrame",
+        frame: "ParsedFrame | ParsedBLEFrame",
         hits: list[EvidenceHit],
         ts: float,
     ) -> None:
-        dev = self.registry.get_or_create(bssid=bssid, ssid=ssid or (frame.ssid or ""))
+        dev = self.registry.get_or_create(bssid=bssid, ssid=ssid or (getattr(frame, "ssid", None) or ""),
+                                          device_type="Client" if getattr(frame, "subtype", None) == 0x04 else "AP")
         already_fired = {rule for rule, _ in dev.evidence}
 
         new_hits = [h for h in hits if h.rule not in already_fired]
@@ -339,7 +345,7 @@ class DetectionEngine:
         print(sep)
         print(f"  SSID   : {dev.ssid}")
         print(f"  BSSID  : {dev.bssid}")
-        print(f"  Vendor : {frame.vendor_addr2 or 'unknown'}")
+        print(f"  Vendor : {getattr(frame, 'vendor_addr2', None) or 'unknown'}")
         print(f"  State  : {dev.state.value}")
         print(f"  Score  : {dev.score}")
         print()

@@ -72,6 +72,15 @@ function getDetailedThreatExplanation(narration: string, ssid: string, evidence:
   const norm = (narration || '').toLowerCase();
   const rules = (evidence || []).map((e: any) => (e.rule || e.label || '').toLowerCase()).join(' ');
 
+  if (rules.includes('beacon_flood') || rules.includes('probe_flood')) {
+    const kind = rules.includes('beacon_flood') ? 'Beacon' : 'Probe';
+    return {
+      attackName: `${kind} Flood Warning`,
+      simpleExplanation: `An unusually high rate of ${kind.toLowerCase()} frames was observed from one radio address. This indicates excess traffic; intent and physical-device identity are unconfirmed.`,
+      attackerGoal: 'Possible wireless disruption or scan activity; investigate the source and surrounding traffic.',
+    };
+  }
+
   // 1. Evil Twin Attack
   if (norm.includes('evil twin') || rules.includes('ssid_collision') || (rules.includes('ssid') && rules.includes('downgrade'))) {
     return {
@@ -91,7 +100,7 @@ function getDetailedThreatExplanation(narration: string, ssid: string, evidence:
   }
 
   // 3. Karma / PineApple Probe Trap
-  if (norm.includes('karma') || rules.includes('karma') || rules.includes('probe')) {
+  if (norm.includes('karma') || rules.includes('karma')) {
     return {
       attackName: "Automated Probe Response Trap (Karma Attack)",
       simpleExplanation: `This rogue access point is answering client probe requests for multiple different network names, masquerading as whatever SSID a nearby device is searching for. It tricks devices with auto-reconnect enabled into joining the rogue gateway.`,
@@ -103,8 +112,8 @@ function getDetailedThreatExplanation(narration: string, ssid: string, evidence:
   if (norm.includes('ble') || rules.includes('ble')) {
     return {
       attackName: "Multi-Protocol Proximity Correlation (Wi-Fi + BLE Tracking)",
-      simpleExplanation: `A Bluetooth Low Energy (BLE) peripheral and an unauthorized Wi-Fi transmitter show synchronized signal strength increases, indicating a single physical attacker carrying both radios approaching the monitored zone.`,
-      attackerGoal: "Physical perimeter surveillance and coordinated multi-radio intrusion.",
+      simpleExplanation: `A BLE peripheral and a suspicious Wi-Fi transmitter show rising signal strength during the same period. They may be nearby; the readings do not prove one device or person controls both.`,
+      attackerGoal: "Possible co-located wireless activity requiring further investigation.",
     };
   }
 

@@ -27,11 +27,12 @@ class FrameSource(ABC):
     def close(self) -> None:
         pass
 
+    def send_command(self, command: str) -> bool:
+        return False
+
 
 class SerialFrameSource(FrameSource):
-    """Real hardware. Not usable until Phase 1 firmware is flashed and a
-    board is actually plugged in — kept here so swapping to real hardware
-    later is a one-line change in the source config, not a rewrite."""
+    """Read JSON Lines from a USB-connected ESP32."""
 
     def __init__(self, node_id: str, port: str, baud: int = 115200):
         self.node_id = node_id
@@ -43,25 +44,39 @@ class SerialFrameSource(FrameSource):
         import serial  # local import: don't require pyserial if unused (mock-only dev)
 
         self._ser = serial.Serial(self.port, self.baud, timeout=1)
-        # Opening an already-streaming ESP32 can begin halfway through a JSON
-        # record. Discard that first fragment and start at the next line boundary.
-        self._ser.readline()
+        buf = b""
+        discard_first = True
         while True:
-            raw = self._ser.readline()
-            if not raw:
-                continue  # readline timeout, not EOF — keep waiting
-            yield raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            chunk = self._ser.read(4096)
+            if not chunk:
+                continue
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                if discard_first:
+                    discard_first = False  # opening mid-record leaves one fragment
+                elif len(line) <= 4096:
+                    yield line.decode("utf-8", errors="replace").rstrip("\r")
+            if len(buf) > 4096:
+                buf = b""
+                discard_first = True  # shortcut: skip oversized records through the next newline
 
     def close(self) -> None:
         if self._ser is not None:
             self._ser.close()
 
+    def send_command(self, command: str) -> bool:
+        if self._ser is None or not self._ser.is_open:
+            return False
+        try:
+            self._ser.write((command + "\n").encode("ascii"))
+            return True
+        except (OSError, ValueError):
+            return False
+
 
 class ProcessFrameSource(FrameSource):
-    """Runs a subprocess (e.g. scripts/mock_sniffer.py --node A) and streams
-    its stdout line-by-line. This is what stands in for hardware right now:
-    same "one continuous line stream" shape as a serial port, so nothing
-    downstream needs to know or care that there's no board attached."""
+    """Stream JSON Lines from a subprocess such as the mock sniffer."""
 
     def __init__(self, node_id: str, cmd: list[str], cwd: str | Path | None = None):
         self.node_id = node_id
@@ -122,6 +137,7 @@ class NetworkFrameSource(FrameSource):
         self.port = port
         self._stop = False
         self._sock = None
+        self._conn = None
 
     def lines(self) -> Iterator[str]:
         import socket as _socket
@@ -144,6 +160,7 @@ class NetworkFrameSource(FrameSource):
                     except _socket.timeout:
                         continue
                     log.info("Node %s forwarder connected from %s", self.node_id, addr)
+                    self._conn = conn
                     conn.settimeout(5.0)
                     buf = b""
                     try:
@@ -158,8 +175,15 @@ class NetworkFrameSource(FrameSource):
                             buf += chunk
                             while b"\n" in buf:
                                 line, buf = buf.split(b"\n", 1)
-                                yield line.decode("utf-8", errors="replace").strip()
+                                if len(line) <= 4096:
+                                    yield line.decode("utf-8", errors="replace").strip()
+                                else:
+                                    log.warning("Node %s oversized forwarded line dropped", self.node_id)
+                            if len(buf) > 4096:
+                                log.warning("Node %s oversized forwarded line dropped", self.node_id)
+                                buf = b""
                     finally:
+                        self._conn = None
                         conn.close()
             except Exception as e:
                 log.error("NetworkFrameSource error: %s — retrying in 3s", e)
@@ -169,3 +193,12 @@ class NetworkFrameSource(FrameSource):
 
     def close(self) -> None:
         self._stop = True
+
+    def send_command(self, command: str) -> bool:
+        if self._conn is None:
+            return False
+        try:
+            self._conn.sendall((command + "\n").encode("ascii"))
+            return True
+        except (OSError, ValueError):
+            return False

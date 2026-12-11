@@ -147,7 +147,9 @@ export interface HeatmapReading {
   bssid: string;
   rssi_a: number | null;
   rssi_b: number | null;
+  channel_a?: number | null;
+  channel_b?: number | null;
   age_a_s: number | null;
   age_b_s: number | null;
-  position_status: 'estimated' | 'outside_calibration' | 'waiting_for_nodes' | 'not_calibrated' | 'uncalibrated_device';
+  position_status: 'estimated' | 'outside_calibration' | 'waiting_for_nodes' | 'not_calibrated' | 'uncalibrated_device' | 'uncalibrated_channel' | 'different_channels';
 }

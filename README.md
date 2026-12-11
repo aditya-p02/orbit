@@ -105,6 +105,8 @@ minutes. Override these windows with `ORBIT_DEVICE_ACTIVE_WINDOW_S` and
      --node-a-port /dev/ttyUSB0 --node-b-port /dev/ttyUSB1 --api
    ```
 
+For Node B on a second Windows laptop, use [the two-laptop setup guide](docs/ORBIT_Second_Laptop_Setup.md) and the `ORBIT_NodeB_Windows.zip` package.
+
 ---
 
 ## 🧪 Testing & Verification
@@ -112,7 +114,7 @@ minutes. Override these windows with `ORBIT_DEVICE_ACTIVE_WINDOW_S` and
 Run the comprehensive test suite:
 
 ```bash
-# Backend pytest suite (82 tests)
+# Backend pytest suite
 python -m pytest backend/tests
 
 # Frontend typecheck & build
