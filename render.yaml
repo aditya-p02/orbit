@@ -4,7 +4,7 @@ services:
     runtime: python
     buildCommand: pip install -r backend/requirements.txt && cd dashboard && npm ci && npm run build
     startCommand: cd backend && python -m scripts.run_pipeline --mode cloud --node-b-home-channel ${ORBIT_NODE_B_HOME_CHANNEL:-6} --api --port ${PORT:-10000} --duration 0
-    plan: starter
+    plan: free
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.11
@@ -27,8 +27,4 @@ services:
       - key: ORBIT_NODE_B_HOME_CHANNEL
         value: "6"
       - key: ORBIT_DB_PATH
-        value: /var/data/orbit.db
-    disk:
-      name: orbit-data
-      mountPath: /var/data
-      sizeGB: 1
+        value: /tmp/orbit.db

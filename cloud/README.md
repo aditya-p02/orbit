@@ -1,6 +1,6 @@
 # ORBIT on Render
 
-The native Python service runs one pipeline and serves the dashboard on the same HTTPS origin. The Render Blueprint uses a paid Starter service and persistent disk. Keep a single instance because the live detector state and sensor connections are held in that process. Configure ORBIT_USERNAME and a unique strong ORBIT_PASSWORD when creating the Blueprint. Render generates ORBIT_SECRET and separate ORBIT_SENSOR_TOKEN_A and ORBIT_SENSOR_TOKEN_B. Treat all three as secrets. Set ORBIT_NODE_B_HOME_CHANNEL to the channel compiled into Node B firmware.
+The native Python service runs one pipeline and serves the dashboard on the same HTTPS origin. The Render Blueprint uses a free web service. Its SQLite database is temporary and is lost on restart, redeploy, or spin-down. Keep a single instance because the live detector state and sensor connections are held in that process. Configure ORBIT_USERNAME and a unique strong ORBIT_PASSWORD when creating the Blueprint. Render generates ORBIT_SECRET and separate ORBIT_SENSOR_TOKEN_A and ORBIT_SENSOR_TOKEN_B. Treat all three as secrets. Set ORBIT_NODE_B_HOME_CHANNEL to the channel compiled into Node B firmware.
 
 On each laptop install Python 3, then install dependencies using `python -m pip install -r requirements.txt` from this folder. Connect the ESP by USB and stop any other program using its serial port. Run the following with the actual serial port and Render hostname. Windows can use `py -3` in place of `python`.
 
