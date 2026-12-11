@@ -133,6 +133,7 @@ Developed by Group SY-I16.
 - Node A: flashed to an ESP32-D0WD-V3 and verified streaming Wi-Fi management-frame JSONL; the backend ingestion validator and parser accepted the live sample.
 - Node B: flashed to the second ESP32-D0WD-V3 and verified producing backend-accepted JSONL while fixed to the test hotspot's channel 1.
 - EAPOL: metadata-only capture code is present, but has not yet been verified with a real EAPOL event.
-- BLE: live scanner firmware is not implemented yet; BLE behavior remains software/mock-only.
+- BLE: Node A's passive scanner was flashed and observed live; a 30-minute run stored 617 BLE observations. Cross-protocol detection still needs controlled real-device validation.
+- Two-laptop transport: a temporary Windows Laptop B forwarded real Node B frames to Laptop A over TCP 9001. The final second laptop, updated Node B focus firmware, and longer two-node acceptance run remain open.
 
 See [the completion plan](docs/ORBIT_Completion_Plan.md) for the current acceptance criteria and remaining work.

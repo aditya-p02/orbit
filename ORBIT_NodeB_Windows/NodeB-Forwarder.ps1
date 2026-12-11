@@ -8,6 +8,7 @@ if (-not $hostIp -or $comPort -notmatch '^COM[0-9]+$') {
 }
 
 $destinationPort = 9001
+$focusUntil = [DateTime]::MinValue
 $forwarded = 0
 $lastStatus = Get-Date
 Write-Host "Forwarding Node B on $comPort to ${hostIp}:$destinationPort. Press Ctrl+C to stop."
@@ -40,14 +41,18 @@ while ($true) {
         }
 
         $serial.DiscardInBuffer() # stale frames would look like a live flood after reconnect
+        $lastChannel = 0
         $discardFirst = $true
         while ($true) {
             while ($stream.DataAvailable) {
                 $byte = $stream.ReadByte()
                 if ($byte -eq 10) {
                     $command = $commandBuffer.TrimEnd("`r")
-                    if ($command -eq 'HOME' -or $command -match '^FOCUS (?:[1-9]|10|11) (?:[1-9][0-9]{0,4})$') {
+                    if ($command -eq 'HOME' -or $command -match '^FOCUS ([1-9]|10|11) ([1-9][0-9]{0,4})$') {
                         $serial.WriteLine($command)
+                        if ($command -eq 'HOME') { $focusUntil = [DateTime]::MinValue }
+                        else { $focusUntil = (Get-Date).AddMilliseconds([int]$Matches[2]) }
+                        Write-Host "Node B channel command: $command"
                     }
                     $commandBuffer = ''
                 } elseif ($commandBuffer.Length -lt 32 -and $byte -ge 32 -and $byte -le 126) {
@@ -55,6 +60,11 @@ while ($true) {
                 } else {
                     $commandBuffer = ''
                 }
+            }
+            if ((Get-Date) -ge $focusUntil -and $focusUntil -ne [DateTime]::MinValue) {
+                $serial.WriteLine('HOME')
+                $focusUntil = [DateTime]::MinValue
+                Write-Host 'Focus window ended; sent HOME to Node B.'
             }
             try {
                 $line = $serial.ReadLine().Trim()
@@ -67,6 +77,13 @@ while ($true) {
                 continue
             }
             $writer.WriteLine($line)
+            if ($line -match '^\{"node":"B","rssi":-?\d+,"ch":(\d+),') {
+                $channel = [int]$Matches[1]
+                if ($channel -ne $lastChannel) {
+                    Write-Host "Received Node B frame on channel $channel"
+                    $lastChannel = $channel
+                }
+            }
             $forwarded++
             if (((Get-Date) - $lastStatus).TotalSeconds -ge 10) {
                 Write-Host "Frames forwarded: $forwarded"

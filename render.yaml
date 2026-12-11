@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: orbit
+    runtime: python
+    buildCommand: pip install -r backend/requirements.txt && cd dashboard && npm ci && npm run build
+    startCommand: cd backend && python -m scripts.run_pipeline --mode cloud --node-b-home-channel ${ORBIT_NODE_B_HOME_CHANNEL:-6} --api --port ${PORT:-10000} --duration 0
+    plan: starter
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.11
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: ORBIT_DASHBOARD_DIR
+        value: ../dashboard/dist
+      - key: ORBIT_SECURE_COOKIE
+        value: "true"
+      - key: ORBIT_USERNAME
+        sync: false
+      - key: ORBIT_PASSWORD
+        sync: false
+      - key: ORBIT_SECRET
+        generateValue: true
+      - key: ORBIT_SENSOR_TOKEN_A
+        generateValue: true
+      - key: ORBIT_SENSOR_TOKEN_B
+        generateValue: true
+      - key: ORBIT_NODE_B_HOME_CHANNEL
+        value: "6"
+      - key: ORBIT_DB_PATH
+        value: /var/data/orbit.db
+    disk:
+      name: orbit-data
+      mountPath: /var/data
+      sizeGB: 1

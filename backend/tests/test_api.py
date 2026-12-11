@@ -115,6 +115,20 @@ class TestAlerts:
         assert r.status_code == 200
         assert isinstance(r.json(), list)
 
+    def test_alerts_include_source_device_type(self, auth_client):
+        from orbit.storage.db import get_conn
+        from orbit.storage import queries as q
+        from time import time
+
+        conn = get_conn()
+        mac = "021122334455"
+        q.upsert_device(conn, mac=mac, ssid="Client Station", state="Suspicious",
+                        score=40, device_type="Client", ts=time())
+        alert_id = q.insert_alert(conn, device_mac=mac, ssid="Client Station",
+                                  bssid=mac, score=40, evidence=[])
+        alert = next(a for a in auth_client.get("/alerts").json() if a["id"] == alert_id)
+        assert alert["device_type"] == "Client"
+
     def test_resolve_nonexistent_alert(self, auth_client):
         r = auth_client.post("/alerts/99999/resolve")
         assert r.status_code == 404

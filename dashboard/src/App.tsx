@@ -8,6 +8,7 @@ import Proximity from './components/Proximity';
 import Timeline from './components/Timeline';
 import Clients from './components/Clients';
 import { api, fetchWithAuth } from './lib/api';
+import { visibleAlerts } from './lib/alertVisibility';
 
 type Tab = 'overview' | 'devices' | 'alerts' | 'nodes' | 'proximity' | 'timeline' | 'clients';
 
@@ -180,7 +181,7 @@ export default function App() {
           id,
           status: String(node.status || 'OFFLINE').toUpperCase(),
         })));
-        if (Array.isArray(alerts)) setAlertBadge(alerts.filter((alert: any) => !alert.resolved).length);
+        if (Array.isArray(alerts)) setAlertBadge(visibleAlerts(alerts).filter((alert: any) => !alert.resolved).length);
       } catch {
         setNodeStatuses(previous => previous.map(node => ({ ...node, status: 'OFFLINE' })));
       }

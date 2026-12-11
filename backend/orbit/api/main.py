@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import hmac
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import Any
@@ -170,7 +172,7 @@ async def login(
     token = make_token(username)
     response.set_cookie(
             COOKIE_NAME, token,
-            httponly=True, samesite="lax", secure=False, path="/", max_age=8 * 3600,
+            httponly=True, samesite="lax", secure=os.environ.get("ORBIT_SECURE_COOKIE") == "true", path="/", max_age=8 * 3600,
         )
     return {"ok": True, "username": username}
 
@@ -428,3 +430,35 @@ async def _push_node_status(node_id: str, status: dict) -> None:
 
 async def _push_timeline_event(event: dict) -> None:
     await ws_manager.broadcast({"type": "timeline_event", "event": event})
+
+
+@app.websocket("/ws/sensor/{node}")
+async def sensor_socket(ws: WebSocket, node: str):
+    token = os.environ.get(f"ORBIT_SENSOR_TOKEN_{node}", "")
+    supplied = ws.headers.get("authorization", "")
+    sources = getattr(app.state, "cloud_sources", {})
+    if node not in ("A", "B") or not token or not hmac.compare_digest(supplied, f"Bearer {token}") or node not in sources:
+        await ws.close(code=1008)
+        return
+    source = sources[node]
+    await ws.accept()
+    if not source.attach(ws, asyncio.get_running_loop()):
+        await ws.close(code=1008)
+        return
+    try:
+        while True:
+            line = await ws.receive_text()
+            if not source.receive(line):
+                await ws.close(code=1009)
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        source.detach(ws)
+
+
+# The production dashboard shares the API origin; local development uses Vite.
+dashboard_dir = os.environ.get("ORBIT_DASHBOARD_DIR")
+if dashboard_dir:
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=dashboard_dir, html=True), name="dashboard")

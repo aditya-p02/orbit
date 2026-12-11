@@ -27,6 +27,7 @@ Options:
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import threading
 import time
@@ -136,6 +137,25 @@ def make_focus_callback(source: FrameSource, home_channel: int):
             last_focus = now
             print(f"[ORBIT] Node B focusing channel {channel} for 10s after Node A alert")
 
+    surveyed = {}
+
+    def survey(devices):
+        nonlocal last_focus
+        now = time.monotonic()
+        if now - last_focus < 30:
+            return
+        candidates = [d for d in devices if d.device_type == "AP" and d.ssid
+                      and d.channel in range(1, 12) and d.channel != home_channel
+                      and time.time() - d.last_seen < 30]
+        if not candidates:
+            return
+        target = min(candidates, key=lambda d: (surveyed.get(d.channel, float("-inf")), -d.score))
+        if source.send_command(f"FOCUS {target.channel} 10000"):
+            last_focus = now
+            surveyed[target.channel] = now
+            print(f"[ORBIT] Proximity sample: Node B channel {target.channel} for 10s; automatic home return")
+
+    focus.survey = survey
     return focus
 
 
@@ -148,7 +168,7 @@ def main() -> None:
     p.add_argument("--api", action="store_true",
                    help="also run the FastAPI server on --port")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument("--mode", choices=["mock", "hardware"], default="mock")
+    p.add_argument("--mode", choices=["mock", "hardware", "cloud"], default="mock")
     p.add_argument("--node-a-port", default=NODE_A_PORT,
                    help="Node A serial port (or ORBIT_NODE_A_PORT)")
     p.add_argument("--node-b-port", default=NODE_B_PORT,
@@ -156,7 +176,7 @@ def main() -> None:
     p.add_argument("--node-b-network-port", type=int, default=NODE_B_NETWORK_PORT,
                    help="TCP listen port when Node B is forwarded over the network")
     p.add_argument("--node-b-home-channel", type=int, default=6,
-                   help="Node B firmware's protected channel (default 6; verify before demo)")
+                   help="Node B firmware's protected channel (default 11; verify before demo)")
     p.add_argument("--serial-baud", type=int, default=SERIAL_BAUD)
     args = p.parse_args()
     if not 1 <= args.node_b_home_channel <= 11:
@@ -167,6 +187,12 @@ def main() -> None:
           f"  api={'yes' if args.api else 'no'}")
     print()
 
+    if args.mode == "cloud":
+        for name in ("ORBIT_SENSOR_TOKEN_A", "ORBIT_SENSOR_TOKEN_B", "ORBIT_SECRET", "ORBIT_PASSWORD"):
+            if not os.environ.get(name) or os.environ[name] in ("orbit2026", "orbit-dev-secret-change-before-demo"):
+                p.error(f"{name} must be set to a unique secret in cloud mode")
+        if os.environ["ORBIT_SENSOR_TOKEN_A"] == os.environ["ORBIT_SENSOR_TOKEN_B"]:
+            p.error("Sensor tokens must be different")
     init_db()
     conn = get_conn()
     wl = build_default_whitelist(include_mock=args.mode == "mock")
@@ -192,6 +218,9 @@ def main() -> None:
                 cwd=BACKEND_DIR,
             ),
         ]
+    elif args.mode == "cloud":
+        from orbit.ingestion.cloud_source import CloudFrameSource
+        sources = [CloudFrameSource("A"), CloudFrameSource("B")]
     else:
         # Hardware mode supports both boards on this laptop, with the original
         # Node B network-forwarder topology retained as a fallback.
@@ -223,13 +252,15 @@ def main() -> None:
 
         pipeline_state = PipelineState()
         app.state.pipeline = pipeline_state
-        pipeline_state.node_b_source = sources[1] if args.mode == "hardware" else None
+        pipeline_state.node_b_source = sources[1] if args.mode in ("hardware", "cloud") else None
+        if args.mode == "cloud":
+            app.state.cloud_sources = {source.node_id: source for source in sources}
 
         # load persisted whitelist
         pipeline_state.whitelist = wl
 
         # run uvicorn in its own thread with its own event loop
-        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning")
+        config = uvicorn.Config(app, host="0.0.0.0" if args.mode == "cloud" else "127.0.0.1", port=args.port, log_level="warning")
         server = uvicorn.Server(config)
 
         def run_api():
@@ -247,7 +278,7 @@ def main() -> None:
         print(f"[ORBIT] API running at http://localhost:{args.port}")
 
     # --- detection engine ---
-    on_focus = make_focus_callback(sources[1], args.node_b_home_channel) if args.mode == "hardware" else None
+    on_focus = make_focus_callback(sources[1], args.node_b_home_channel) if args.mode in ("hardware", "cloud") else None
     engine = DetectionEngine(
         whitelist=wl,
         on_alert=make_on_alert(api_loop, pipeline_state, on_focus) if args.api or on_focus else None,
@@ -272,6 +303,8 @@ def main() -> None:
                 conn = get_conn()
                 engine.registry.prune_stale(time.time() - DEVICE_RETENTION_S)
                 q.prune_stale_devices(conn, DEVICE_RETENTION_S)
+                if on_focus:
+                    on_focus.survey(engine.registry.all_devices())
                 for dev in engine.registry.all_devices():
                     q.upsert_device(
                         conn,
