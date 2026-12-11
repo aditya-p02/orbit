@@ -244,7 +244,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
           })}
           {ranges.map(({ device, node, radius }) => <g key={`${device.id}-${node}`} role="button" tabIndex={0} aria-label={`Select ${device.ssid}, estimated range from Node ${node.toUpperCase()}`} onClick={() => select(device)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(device); } }} className="cursor-pointer">
             <circle cx={plotX(node === 'a' ? 0 : gap)} cy={plotY(0)} r={radius * scale} fill="none" stroke={riskStyle[device.state].color} strokeWidth={active?.id === device.id ? 3 : 1.5} strokeDasharray="6 5" opacity={active?.id === device.id ? 0.9 : 0.45} />
-            <text x={plotX(node === 'a' ? 0 : gap)} y={plotY(radius) - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#33264A" stroke="#FCFAF7" strokeWidth="3" paintOrder="stroke" pointerEvents="none">{device.ssid}</text>
+            {ranges.find(ring => ring.device.id === device.id)?.node === node && <text x={plotX(node === 'a' ? 0 : gap)} y={plotY(radius) - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#33264A" stroke="#FCFAF7" strokeWidth="3" paintOrder="stroke" pointerEvents="none">{device.ssid}</text>}
           </g>)}
         </svg>
         <p className="text-center text-xs text-muted-foreground">Red: flagged · orange: suspicious · yellow: watching · grey: observed</p>

@@ -89,6 +89,15 @@ test('map shows only live named APs with real addresses and risk points', () => 
   assert.doesNotMatch(html, /\/100|estimated distance|NaN|Infinity/);
 });
 
+test('one access point has one map label even when both nodes have rings', () => {
+  const html = renderProximity();
+  const svg = html.match(/<svg viewBox="0 0 600 560"[\s\S]*?<\/svg>/)?.[0];
+  assert.ok(svg);
+  assert.equal((svg.match(/>ORBIT_SECURE<\/text>/g) || []).length, 1);
+  assert.match(svg, /estimated range from Node A/);
+  assert.match(svg, /estimated range from Node B/);
+});
+
 test('calibrated points and distances require measured layout', () => {
   const unmeasured = renderProximity({ calibrated: true });
   assert.match(unmeasured, /ORBIT_SECURE/);
