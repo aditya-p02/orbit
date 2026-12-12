@@ -15,7 +15,7 @@ async def forward(port, node, url, token):
     endpoint = url.rstrip('/') + '/ws/sensor/' + node
     while True:
         try:
-            with serial.Serial(port, 115200, timeout=0.25) as device:
+            with serial.Serial(port, 115200, timeout=0.25, exclusive=True if os.name == 'posix' else None) as device:
                 async with connect(endpoint, additional_headers={'Authorization': 'Bearer ' + token}, max_size=4096) as socket:
                     device.reset_input_buffer()
                     await asyncio.to_thread(device.readline)
