@@ -124,7 +124,7 @@ test('named AP filter excludes clients, hidden SSIDs, malformed MACs and unreada
   assert.deepEqual(Array.from(result, item => item.id), ['001122334455', '001122334456']);
 });
 
-test('position pin holds ten seconds, then refreshes, and expires without valid readings', () => {
+test('position pin holds ten seconds, then refreshes, and expires 60 seconds after the last valid reading', () => {
   const { updatePinnedPosition } = load('../src/components/Proximity.tsx', { '../lib/api': {} });
   const pins = new Map();
   const first = { x: 0.2, y: 0.3 };
@@ -133,7 +133,8 @@ test('position pin holds ten seconds, then refreshes, and expires without valid 
   assert.equal(updatePinnedPosition(pins, 'AP', next, 9000).estimate.x, 0.2);
   assert.equal(updatePinnedPosition(pins, 'AP', next, 11000).estimate.x, 0.8);
   assert.equal(updatePinnedPosition(pins, 'AP', undefined, 30000).estimate.x, 0.8);
-  assert.equal(updatePinnedPosition(pins, 'AP', undefined, 31001), undefined);
+  assert.equal(updatePinnedPosition(pins, 'AP', undefined, 51001).estimate.x, 0.8);
+  assert.equal(updatePinnedPosition(pins, 'AP', undefined, 71001), undefined);
 });
 
 test('only named access point alerts appear in the alert feed', () => {

@@ -35,7 +35,7 @@ export function updatePinnedPosition(pins: Map<string, PositionPin>, id: string,
     if (!pin || now - pin.positionAt >= 10000) pin = { estimate: incoming, positionAt: now, lastValidAt: now };
     else pin.lastValidAt = now;
     pins.set(id, pin);
-  } else if (pin && now - pin.lastValidAt > 20000) {
+  } else if (pin && now - pin.lastValidAt > 60000) {
     pins.delete(id);
     pin = undefined;
   }
@@ -89,7 +89,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
   const [error, setError] = useState<string | null>(null);
   const [spacing, setSpacing] = useState(() => typeof window === 'undefined' ? '2' : localStorage.getItem('orbit-estimated-node-spacing-m') || '2');
   const [depth, setDepth] = useState(() => typeof window === 'undefined' ? '' : localStorage.getItem('orbit-measured-map-depth-m') || '');
-  const signalPins = useRef(new Map<string, { point: { x: number; y: number }; at: number }>());
+  const signalPins = useRef(new Map<string, { point: { x: number; y: number }; at: number; lastValidAt: number }>());
   const pinned = useRef(new Map<string, PositionPin>());
   const spacingM = Number(spacing);
   const depthM = Number(depth);
@@ -100,7 +100,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
     const load = async () => {
       try {
         const [rawDevices, rawHeatmap, health] = await Promise.all([
-          api.getDevices(60), api.getHeatmap(), api.getHealth(),
+          api.getDevices(120), api.getHeatmap(), api.getHealth(),
         ]);
         if (!Array.isArray(rawDevices)) throw new Error('Invalid device response');
         const nextHeatmap: HeatmapResponse = {
@@ -138,7 +138,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
         setError(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Unable to load live signals');
-        setDevices([]);
+        setDevices(previous => previous.map(device => ({ ...device, reading: undefined, estimate: undefined })));
       } finally { setLoading(false); }
     };
     load();
@@ -151,8 +151,11 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
   const positions = devices.map(device => {
     const freshPoint = dualSignalPosition(device.reading, spacingM);
     const pin = signalPins.current.get(device.id);
-    if (freshPoint && (!pin || now - pin.at >= 10000)) signalPins.current.set(device.id, { point: freshPoint, at: now });
-    if (!freshPoint && pin && now - pin.at > 60000) signalPins.current.delete(device.id);
+    if (freshPoint) {
+      if (!pin || now - pin.at >= 10000) signalPins.current.set(device.id, { point: freshPoint, at: now, lastValidAt: now });
+      else pin.lastValidAt = now;
+    }
+    if (!freshPoint && pin && now - pin.lastValidAt > 60000) signalPins.current.delete(device.id);
     const calibrated = hasScale && device.estimate ? { x: device.estimate.x * spacingM, y: device.estimate.y * depthM } : undefined;
     return { device, point: calibrated || signalPins.current.get(device.id)?.point, calibrated: Boolean(calibrated) };
   });
@@ -176,7 +179,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
       <h1 className="text-xl font-bold text-foreground">Proximity map</h1>
       <p className="text-sm text-muted-foreground mt-1">Two fixed sensors, live named access points, and evidence from each node.</p>
     </div>
-    {error && <div className="rounded-xl border border-status-flagged/20 bg-status-flagged-bg p-3 text-sm text-status-flagged">{error}. Live devices are hidden until the feed returns.</div>}
+    {error && <div className="rounded-xl border border-status-flagged/20 bg-status-flagged-bg p-3 text-sm text-status-flagged">{error}. Showing the last available observations.</div>}
     <section className="overflow-hidden rounded-3xl border border-border bg-card card-shadow">
       <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-2 border-b border-border">
         <div>
@@ -192,7 +195,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
       </div>}
       <div className="grid lg:grid-cols-[19rem_minmax(0,1fr)]">
     <aside aria-label="Live named access points" className="min-w-0 bg-card border-b lg:border-b-0 lg:border-r border-border">
-      <div className="px-5 py-4 border-b border-border"><h2 className="font-semibold">Live named access points ({devices.length})</h2><p className="text-xs text-muted-foreground">Detected within the last 60 seconds. Markers require fresh same-channel readings from both nodes.</p></div>
+      <div className="px-5 py-4 border-b border-border"><h2 className="font-semibold">Live named access points ({devices.length})</h2><p className="text-xs text-muted-foreground">Detected within the last 120 seconds. Markers require fresh same-channel readings from both nodes.</p></div>
       <div className="max-h-64 lg:max-h-[34rem] overflow-y-auto divide-y divide-border">
         {devices.map(device => <button key={device.id} onClick={() => select(device)} aria-pressed={active?.id === device.id} className={`w-full text-left px-5 py-3 grid grid-cols-[0.75rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1 hover:bg-muted/50 ${active?.id === device.id ? 'bg-secondary/40' : ''}`}>
           <span className="h-3 w-3 rounded-full shrink-0" style={{ background: riskStyle[device.state].color }} />
