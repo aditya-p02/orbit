@@ -51,10 +51,10 @@ test('node charts render finite coordinates with zero, one or multiple samples',
   }
 });
 
-function renderProximity({ calibrated = false, measured = false } = {}) {
+function renderProximity({ calibrated = false, measured = false, paired = false } = {}) {
   const now = Date.now() / 1000;
   const estimate = { bssid: 'C27AD63F15C3', x: 0.4, y: 0.5, rssi_a: -60, rssi_b: -65, confidence: 0.9, method: 'knn' };
-  const reading = { bssid: estimate.bssid, rssi_a: -60, rssi_b: -65, age_a_s: 1, age_b_s: 1, position_status: 'estimated' };
+  const reading = { bssid: estimate.bssid, rssi_a: paired ? -45 : -60, rssi_b: paired ? -45 : -65, channel_a: paired ? 6 : null, channel_b: paired ? 6 : null, age_a_s: 1, age_b_s: 1, position_status: 'estimated' };
   const devices = [
     { id: estimate.bssid, type: 'AP', bssid: 'C2:7A:D6:3F:15:C3', ssid: 'ORBIT_SECURE', state: 'FLAGGED', score: 85, channel: 6, lastSeen: now,
       reading, estimate: calibrated ? estimate : undefined },
@@ -89,13 +89,13 @@ test('map shows only live named APs with real addresses and risk points', () => 
   assert.doesNotMatch(html, /\/100|estimated distance|NaN|Infinity/);
 });
 
-test('one access point has one map label even when both nodes have rings', () => {
-  const html = renderProximity();
+test('paired positions show dotted node lines without range rings', () => {
+  const html = renderProximity({ paired: true });
   const svg = html.match(/<svg viewBox="0 0 600 560"[\s\S]*?<\/svg>/)?.[0];
   assert.ok(svg);
-  assert.equal((svg.match(/>ORBIT_SECURE<\/text>/g) || []).length, 1);
-  assert.match(svg, /estimated range from Node A/);
-  assert.match(svg, /estimated range from Node B/);
+  assert.match(svg, /two possible estimated positions/);
+  assert.equal((svg.match(/stroke-dasharray="3 5"/g) || []).length, 4);
+  assert.doesNotMatch(svg, /estimated range from Node/);
 });
 
 test('calibrated points and distances require measured layout', () => {
@@ -151,7 +151,7 @@ test('RSSI estimates reject missing, invalid and stale readings', () => {
   const html = renderProximity();
   assert.match(html, /ORBIT_SECURE/);
   assert.match(html, /Other AP/);
-  assert.match(html, /Rings show approximate distance/);
+  assert.match(html, /Dotted lines connect nodes/);
 });
 
 

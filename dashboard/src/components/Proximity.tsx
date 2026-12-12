@@ -159,15 +159,10 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
   const present = new Set(devices.map(device => device.id));
   for (const id of signalPins.current.keys()) if (!present.has(id)) signalPins.current.delete(id);
   const world = positions.flatMap(item => item.point ? [item.point] : []);
-  const ranges = positions.filter(item => !item.point).flatMap(({ device }) => (['a', 'b'] as const).flatMap(node => {
-    const value = signalDistance(node === 'a' ? device.reading?.rssi_a : device.reading?.rssi_b, node === 'a' ? device.reading?.age_a_s : device.reading?.age_b_s);
-    return value === 'Not available' ? [] : [{ device, node, radius: Number(value.slice(1, -2)) }];
-  }));
   const gap = Number.isFinite(spacingM) && spacingM > 0 ? spacingM : 2;
-  const rangeBounds = ranges.map(({ node, radius }) => ({ centre: node === 'a' ? 0 : gap, radius }));
-  const minX = Math.min(0, ...world.map(point => point.x), ...rangeBounds.map(ring => ring.centre - ring.radius));
-  const maxX = Math.max(gap, ...world.map(point => point.x), ...rangeBounds.map(ring => ring.centre + ring.radius));
-  const maxY = Math.max(1, ...world.map(point => Math.abs(point.y)), ...rangeBounds.map(ring => ring.radius));
+  const minX = Math.min(0, ...world.map(point => point.x));
+  const maxX = Math.max(gap, ...world.map(point => point.x));
+  const maxY = Math.max(gap / 2, 1, ...world.map(point => Math.abs(point.y)));
   const scale = Math.min(472 / (maxX - minX), 235 / maxY);
   const tickStep = Math.max(5, Math.ceil(55 / scale / 5) * 5);
   const plotX = (x: number) => 300 + (x - (minX + maxX) / 2) * scale;
@@ -186,7 +181,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
       <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-2 border-b border-border">
         <div>
           <h2 className="font-semibold">Sensor field</h2>
-          <p className="text-xs text-muted-foreground">Rings show approximate distance with unknown direction. Paired markers show two possible positions. Calibrated markers show an estimated zone.</p>
+          <p className="text-xs text-muted-foreground">Dotted lines connect nodes to estimated positions. Two markers indicate possible mirrored positions.</p>
         </div>
         <span className="text-xs text-muted-foreground">{positions.filter(item => item.point).length} estimated zones · {devices.length} live APs</span>
       </div>
@@ -212,7 +207,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
       </div>
     </aside>
       <div className="min-w-0 bg-[#FCFAF7] p-3 sm:p-5">
-        <svg viewBox="0 0 600 560" className="block w-full h-auto max-w-[42rem] mx-auto" role="group" aria-label="Node A and Node B with estimated signal ranges and possible positions">
+        <svg viewBox="0 0 600 560" className="block w-full h-auto max-w-[42rem] mx-auto" role="group" aria-label="Node A and Node B with estimated positions and dotted distance lines">
           <defs><pattern id="proximity-grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" fill="none" stroke="#EAE4DC" strokeWidth="1" /></pattern></defs>
           <rect x="20" y="36" width="560" height="488" fill="url(#proximity-grid)" />
           <line x1={plotX(0)} y1={plotY(0)} x2={plotX(gap)} y2={plotY(0)} stroke="#A78BFA" strokeWidth="2" strokeDasharray="7 7" />
@@ -235,19 +230,17 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
           {positions.filter(item => item.point).map(({ device, point, calibrated }) => {
             const x = plotX(point!.x), upper = plotY(point!.y), lower = plotY(-point!.y);
             return <g key={device.id} role="button" tabIndex={0} aria-label={`Select ${device.ssid}, ${calibrated ? "calibrated estimated position" : "two possible estimated positions"}`} onClick={() => select(device)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(device); } }} className="cursor-pointer">
-              {!calibrated && <line x1={x} y1={upper} x2={x} y2={lower} stroke={riskStyle[device.state].color} strokeDasharray="4 5" opacity="0.5" />}
+              {(calibrated ? [upper] : [upper, lower]).map((y, index) => (['A', 'B'] as const).map(node => <line
+                key={`${index}-${node}`} x1={plotX(node === 'A' ? 0 : gap)} y1={plotY(0)} x2={x} y2={y}
+                stroke={riskStyle[device.state].color} strokeWidth="1.5" strokeDasharray="3 5" opacity={index ? 0.3 : 0.65} />))}
               <text x={x} y={upper - 12} textAnchor="middle" fontSize="11" fontWeight="600" fill="#33264A" stroke="#FCFAF7" strokeWidth="3" paintOrder="stroke" pointerEvents="none">{device.ssid}</text>
               {(calibrated ? [upper] : [upper, lower]).map((y, index) => <g key={index}>
                 <circle cx={x} cy={y} r={active?.id === device.id ? 15 : 11} fill={riskStyle[device.state].color} opacity={index ? 0.35 : 0.8} stroke="white" strokeWidth="2" />
               </g>)}
             </g>;
           })}
-          {ranges.map(({ device, node, radius }) => <g key={`${device.id}-${node}`} role="button" tabIndex={0} aria-label={`Select ${device.ssid}, estimated range from Node ${node.toUpperCase()}`} onClick={() => select(device)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(device); } }} className="cursor-pointer">
-            <circle cx={plotX(node === 'a' ? 0 : gap)} cy={plotY(0)} r={radius * scale} fill="none" stroke={riskStyle[device.state].color} strokeWidth={active?.id === device.id ? 3 : 1.5} strokeDasharray="6 5" opacity={active?.id === device.id ? 0.9 : 0.45} />
-            {ranges.find(ring => ring.device.id === device.id)?.node === node && <text x={plotX(node === 'a' ? 0 : gap)} y={plotY(radius) - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#33264A" stroke="#FCFAF7" strokeWidth="3" paintOrder="stroke" pointerEvents="none">{device.ssid}</text>}
-          </g>)}
         </svg>
-        <p className="text-center text-xs text-muted-foreground">Red: flagged · orange: suspicious · yellow: watching · grey: observed</p>
+        <p className="text-center text-xs text-muted-foreground">Estimated positions require fresh readings from both nodes. Red: flagged · orange: suspicious · yellow: watching · grey: observed</p>
       </div>
       </div>
       <div className="px-5 py-3 border-t border-border flex flex-wrap gap-4 text-xs text-muted-foreground">
