@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../lib/api';
 import type { Alert } from '../lib/api';
+import { visibleAlerts } from '../lib/alertVisibility';
 
 // Map backend alert to frontend format
 function mapBackendAlert(a: any): Alert {
@@ -156,9 +157,9 @@ function AlertCard({ alert, onResolve, onUnresolve, onWhitelist, onRemoveWhiteli
 
           {/* Confidence score */}
           <div className="flex-shrink-0 flex flex-col items-end gap-1">
-            <div className="text-xs text-muted-foreground">Confidence</div>
+            <div className="text-xs text-muted-foreground">Risk points</div>
             <div className="text-lg font-bold tabular-nums" style={{ color: alert.resolved ? '#10B981' : cfg.dot }}>
-              {Math.min(100, alert.confidence || 0)}<span className="text-xs font-normal text-muted-foreground">/100</span>
+              {alert.confidence || 0}
             </div>
             <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
               <div className="h-full rounded-full" style={{ width: `${Math.min(100, alert.confidence || 0)}%`, background: alert.resolved ? '#10B981' : cfg.dot }} />
@@ -291,16 +292,14 @@ export default function Alerts({
 
   const fetchAlerts = async () => {
     try {
-      setLoading(true);
-      setError(null);
       const data = await api.getAlerts();
       if (Array.isArray(data)) {
-        setAlertList(data.map(mapBackendAlert));
+        setAlertList(visibleAlerts(data).map(mapBackendAlert));
+        setError(null);
       } else {
         throw new Error('Invalid alert response from backend');
       }
     } catch (e) {
-      setAlertList([]);
       setError(e instanceof Error ? e.message : 'Failed to load alerts');
     } finally {
       setLoading(false);
@@ -398,7 +397,7 @@ export default function Alerts({
     );
   }
 
-  if (error) {
+  if (error && !alertList.length) {
     return (
       <div className="p-6 space-y-4 animate-fade-in">
         <div className="bg-status-flagged-bg border border-status-flagged/20 rounded-2xl p-4 text-status-flagged">
@@ -417,6 +416,7 @@ export default function Alerts({
 
   return (
     <div className="p-6 space-y-4 animate-fade-in">
+      {error && <div role="status" className="rounded-xl border border-status-suspicious/20 bg-status-suspicious-bg p-3 text-xs text-status-suspicious">Could not refresh alerts: {error}. Showing the last successful list.</div>}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-bold text-foreground">Alerts</h1>

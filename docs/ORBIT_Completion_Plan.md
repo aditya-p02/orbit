@@ -1,5 +1,17 @@
 # ORBIT Completion Plan
 
+## Deployment audit — 11 December 2026
+
+- The proximity page now has one light reference map with Node A and Node B at opposite corners. It lists only recently detected named access points with their SSIDs, BSSIDs, and detector risk points. It plots a device only when fresh two-node calibrated coordinates exist. Unmeasured coverage circles and the default 3 m gap were removed.
+- The connected `ORBIT_SECURE` hotspot was checked again and is now on channel 6. Node B firmware source, host default and running service, Windows ZIP instructions, and calibration examples now match channel 6. Node A is `LIVE` on `/dev/ttyUSB1`; Node B is intentionally `OFFLINE` until connected. Recheck the channel before the final flash because this hotspot has changed channels before.
+- An earlier proximity view used overlapping illustrative sensor circles. That view has been replaced because the circle radii were never measured. In that earlier hardware check, Node A was identified by 42 serial frames on `/dev/ttyUSB1`; after restarting the pipeline on that port, `/health` showed A `LIVE` with 67 accepted frames and zero queue depth while B remained `OFFLINE`.
+- Laptop A now allows TCP 9001 on its Wi-Fi interface `wlo1` regardless of Node B's DHCP address. After the rule was applied, Node B connected from `10.85.41.231`; `/health` showed A and B `LIVE`, 16,314 and 1,944 accepted frames respectively, and zero queue depth. This removes the per-IP firewall reconfiguration step on the team-controlled hotspot.
+- After the main laptop restarted, the API and dashboard were relaunched. Node A on `/dev/ttyUSB0` returned to `LIVE` and delivered frames with zero queue depth; Node B was `OFFLINE` because its second laptop was not connected at this check. The dashboard responds at `http://127.0.0.1:5173/`.
+- The `ORBIT_SECURE` hotspot was on channel 11 at this check. Host and Node B firmware source defaults, setup examples, and the Windows ZIP now use 11; verify the channel again before flashing or demonstrating. The already-flashed Node B image is not updated by a source change.
+- Software gate: 135 backend tests passed with one existing skip, 15 dashboard tests and the production build passed, and the Node B focus logic passed a host-compiled test with channel 11.
+- A full PlatformIO Node B build was attempted, but the ESP32 platform's toolchain download stalled before compilation and was stopped. No new flash image was produced by this attempt.
+- Deployment is pending the final second laptop, an updated Node B flash and real focus/return check, a sustained two-node run, and the chosen location claim's validation. The 3 m demo map is an explicitly labeled one-dimensional RSSI projection, not measured physical distance.
+
 ## Temporary Node B reconnection — 11 December 2026
 
 - Laptop B first had Wi-Fi address `10.32.18.25` while Laptop A was `10.85.41.250` on `ORBIT_SECURE`, so TCP 9001 was unreachable. After both joined the same hotspot, Laptop B connected from `10.85.41.25`.

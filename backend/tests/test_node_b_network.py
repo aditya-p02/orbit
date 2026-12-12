@@ -57,3 +57,15 @@ def test_network_focus_command_requires_connection():
     source._conn = SimpleNamespace(sendall=sent.append)
     assert source.send_command("FOCUS 11 10000")
     assert sent == [b"FOCUS 11 10000\n"]
+
+
+def test_discovery_focus_samples_named_aps_and_shares_alert_cooldown():
+    import time
+    source = NetworkFrameSource("B")
+    commands = []
+    source.send_command = lambda command: commands.append(command) or True
+    focus = make_focus_callback(source, home_channel=6)
+    target = SimpleNamespace(device_type="AP", ssid="ORBIT_SECURE", channel=11, score=0, last_seen=time.time())
+    focus.survey([target])
+    focus.survey([target])
+    assert commands == ["FOCUS 11 10000"]

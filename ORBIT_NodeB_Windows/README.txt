@@ -1,20 +1,22 @@
-ORBIT NODE B - WINDOWS LAPTOP
+ORBIT Node B | Windows | ESP32-D0WD-V3
 
-1. Connect the Node B ESP32 to this Windows laptop by USB.
-   Flash the updated node_b firmware first; earlier firmware cannot follow
-   the temporary channel-focus command.
-2. Connect both laptops to the same private Wi-Fi/hotspot.
-3. On Laptop A, start ORBIT from its backend folder:
-   python -m scripts.run_pipeline --mode hardware --node-a-port /dev/ttyUSB0 --node-b-network-port 9001 --node-b-home-channel 6 --api --duration 0
-   Change 11 if the protected hotspot's channel changes before flashing Node B.
-4. On this Windows laptop, double-click Start_NodeB.bat.
-5. Enter Laptop A's local IPv4 address and Node B's COM port (see Device Manager > Ports).
-   The launcher should print "Connected" and increasing "Frames forwarded" counts.
+Extract the whole ZIP to a local folder. Connect only the Node B board.
+Put both laptops on the same trusted Wi-Fi.
 
-No Python, WSL, or installation is needed on the Windows laptop. Keep the
-forwarder window open. It retries after USB or network disconnections and
-discards old serial frames when the network reconnects. It also forwards
-short focus commands from Laptop A to the ESP32 over the same USB cable.
+Start_NodeB.bat runs the forwarder. Enter Laptop A's Wi-Fi IPv4 address
+and Node B's COM port. Leave the window open. TCP port 9001 must be
+reachable on Laptop A. Forwarding alone requires only Windows PowerShell.
 
-Laptop A's firewall must allow incoming TCP 9001 from this laptop. Keep this
-raw-frame connection on a trusted local network; it is not encrypted.
+A channel command is a request. "Received Node B frame on channel 11"
+is evidence of a capture on 11. Look for a later frame on 6 after the
+10-second focus window. Other channels can be sampled between cycles.
+
+If B stays on 6, close the forwarder and any serial monitor. To replace
+the board firmware, run Update_NodeB.bat and select the Node B COM port.
+This one-time build and upload needs Internet, free disk space, and
+Python 3 with the Windows py launcher. The first build downloads the
+toolchain. After a successful upload, run Start_NodeB.bat again.
+
+On Laptop A select ORBIT_SECURE in Proximity. The two distance fields
+use recent signal readings for the same BSSID. A frame for a different
+access point on channel 11 does not give ORBIT_SECURE a distance.

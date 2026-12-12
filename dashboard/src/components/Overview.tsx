@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../lib/api';
+import { visibleAlerts } from '../lib/alertVisibility';
 
 interface MetricCardProps {
   label: string;
@@ -273,7 +274,7 @@ export default function Overview() {
         }
 
         if (Array.isArray(alertData)) {
-          setLiveAlerts(alertData);
+          setLiveAlerts(visibleAlerts(alertData));
         }
 
         if (healthData && healthData.nodes) {
@@ -300,15 +301,16 @@ export default function Overview() {
     return () => clearInterval(interval);
   }, []);
 
-  const flaggedCount = liveDevices.filter(d => (d.state || '').toUpperCase() === 'FLAGGED').length;
+  const namedAccessPoints = visibleAlerts(liveDevices);
+  const flaggedCount = namedAccessPoints.filter(d => (d.state || '').toUpperCase() === 'FLAGGED').length;
   const activeAlerts = liveAlerts.filter(a => !a.resolved).length;
   const totalDevices = liveDevices.length;
   const liveNodeCount = liveNodes.filter(n => n.status === 'LIVE').length;
 
   // Enrich top device with alert evidence & narration if available
-  const rawTop = liveDevices.find(d => (d.state || '').toUpperCase() === 'FLAGGED') 
-    || liveDevices.find(d => (d.state || '').toUpperCase() === 'SUSPICIOUS')
-    || liveDevices[0]
+  const rawTop = namedAccessPoints.find(d => (d.state || '').toUpperCase() === 'FLAGGED')
+    || namedAccessPoints.find(d => (d.state || '').toUpperCase() === 'SUSPICIOUS')
+    || namedAccessPoints[0]
     || { id: 'none', bssid: '', ssid: 'No active threat', state: 'UNKNOWN', score: 0, evidence: [], aiNarration: '' };
 
   const matchingAlert = liveAlerts.find(a => 

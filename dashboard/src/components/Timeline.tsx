@@ -9,7 +9,9 @@ const severityConfig: Record<string, { color: string; bg: string; border: string
   UNKNOWN: { color: 'text-muted-foreground', bg: 'bg-muted', border: 'border-border', dot: '#94A3B8', label: 'Baseline & Station' },
 };
 
-function formatEvent(raw: any, index: number): TimelineEvent {
+type DisplayEvent = TimelineEvent & { sortTime: number };
+
+function formatEvent(raw: any, index: number): DisplayEvent {
   const normMac = String(raw.device_mac || raw.bssid || raw.deviceId || `DEV-${index}`).toUpperCase().replace(/[:-]/g, '');
   const formattedMac = normMac.length === 12 ? normMac.match(/.{1,2}/g)?.join(':') || normMac : normMac;
   
@@ -23,16 +25,17 @@ function formatEvent(raw: any, index: number): TimelineEvent {
     sev = 'WATCHING';
   }
 
-  const ssid = raw.ssid || 'Airspace Entity';
+  const ssid = raw.ssid || 'Name unavailable';
 
   const timeStr = raw.timestamp
-    ? (typeof raw.timestamp === 'number' ? new Date(raw.timestamp * 1000).toLocaleTimeString() : String(raw.timestamp))
+    ? (typeof raw.timestamp === 'number' ? new Date(raw.timestamp * 1000).toLocaleString() : String(raw.timestamp))
     : '—';
 
   let eventType = raw.type || raw.event_type || 'RF Observation';
   eventType = eventType.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
 
   return {
+    sortTime: typeof raw.timestamp === 'number' ? raw.timestamp : Date.parse(raw.timestamp || '') / 1000 || 0,
     id: String(raw.id || `ev-${index}`),
     deviceId: normMac,
     ssid,
@@ -41,18 +44,17 @@ function formatEvent(raw: any, index: number): TimelineEvent {
     type: eventType,
     severity: sev,
     score: score,
-    description: raw.description || raw.detail || `Observed ${eventType} on ${ssid} matching intrusion signature heuristics.`,
+    description: raw.description || raw.detail || `Observed ${eventType}.`,
   };
 }
 
 export default function Timeline({ selectedDevice }: { selectedDevice?: string | null }) {
-  const [events, setEvents] = useState<TimelineEvent[]>([]);
+  const [events, setEvents] = useState<DisplayEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<TimelineEvent | null>(null);
   const [filterDevice, setFilterDevice] = useState<string | null>(selectedDevice || null);
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewMode, setViewMode] = useState<'STREAM' | 'LEDGER'>('STREAM');
-  const [isExpandedFull, setIsExpandedFull] = useState(false);
 
   useEffect(() => {
     if (selectedDevice) {
@@ -62,9 +64,10 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
 
   const loadObservations = async () => {
     try {
-      const data = await api.getObservations();
+      const [data, devices] = await Promise.all([api.getObservations(), api.getDevices(300).catch(() => [])]);
       if (!Array.isArray(data)) throw new Error('Invalid observation response from backend');
-      setEvents(data.map(formatEvent));
+      const names = new Map<string, string>(devices.filter((d: any) => d.device_type === 'AP' && d.ssid).map((d: any) => [String(d.mac).replace(/[:-]/g, '').toUpperCase(), String(d.ssid)]));
+      setEvents(data.map((event: any, index: number) => formatEvent({ ...event, ssid: names.get(String(event.device_mac || '').replace(/[:-]/g, '').toUpperCase()) }, index)));
     } catch {
       setEvents([]);
     }
@@ -107,7 +110,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
   }, [events, filterDevice, severityFilter, searchQuery]);
 
   const sorted = useMemo(() => {
-    return [...filtered].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    return [...filtered].sort((a, b) => b.sortTime - a.sortTime);
   }, [filtered]);
 
   // Unique devices in history
@@ -128,18 +131,18 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
   const watchingCount = events.filter(e => e.severity === 'WATCHING').length;
 
   return (
-    <div className={`p-6 space-y-6 animate-fade-in ${isExpandedFull ? 'max-w-none' : ''}`}>
+    <div className={`p-6 space-y-6 animate-fade-in `}>
       {/* Header & Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-bold text-foreground">Threat Timeline & Audit History</h1>
+            <h1 className="text-xl font-bold text-foreground">Event timeline</h1>
             <span className="text-xs font-mono font-semibold px-2.5 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
               {events.length} Historical Records
             </span>
           </div>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Chronological RF telemetry, deauth bursts, and cryptographic intrusion events
+            Recent detection events recorded by ORBIT
           </p>
         </div>
 
@@ -168,12 +171,6 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
             </button>
           </div>
 
-          <button
-            onClick={() => setIsExpandedFull(!isExpandedFull)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border border-border bg-card hover:bg-muted text-foreground transition-colors shadow-sm"
-          >
-            {isExpandedFull ? '↙ Compact View' : '⛶ Expand Full Screen'}
-          </button>
         </div>
       </div>
 
@@ -184,15 +181,15 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
           <div className="text-2xl font-bold text-foreground tabular-nums mt-1">{events.length}</div>
         </div>
         <div className="bg-card rounded-2xl border border-status-flagged/30 bg-status-flagged-bg/30 p-4 card-shadow">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-status-flagged">Critical Attacks</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-status-flagged">Flagged</span>
           <div className="text-2xl font-bold text-status-flagged tabular-nums mt-1">{flaggedCount}</div>
         </div>
         <div className="bg-card rounded-2xl border border-status-suspicious/30 bg-status-suspicious-bg/30 p-4 card-shadow">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-status-suspicious">Anomalies</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-status-suspicious">Suspicious</span>
           <div className="text-2xl font-bold text-status-suspicious tabular-nums mt-1">{suspiciousCount}</div>
         </div>
         <div className="bg-card rounded-2xl border border-status-watching/30 bg-status-watching-bg/30 p-4 card-shadow">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-status-watching">Proximity Signals</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-status-watching">Watching</span>
           <div className="text-2xl font-bold text-status-watching tabular-nums mt-1">{watchingCount}</div>
         </div>
       </div>
@@ -234,7 +231,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
 
         {/* Device Quick Filter Chips */}
         <div className="flex items-center gap-2 overflow-x-auto pt-1 text-xs">
-          <span className="text-muted-foreground text-[11px] font-semibold flex-shrink-0">Target Entity:</span>
+          <span className="text-muted-foreground text-[11px] font-semibold flex-shrink-0">Device:</span>
           <button
             onClick={() => setFilterDevice(null)}
             className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-all flex-shrink-0 ${
@@ -243,7 +240,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
                 : 'bg-muted/20 border-border/60 text-muted-foreground hover:text-foreground'
             }`}
           >
-            All Entities ({events.length})
+            All devices ({events.length})
           </button>
           {uniqueDevices.map(d => (
             <button
@@ -255,7 +252,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
                   : 'bg-muted/20 border-border/60 text-muted-foreground hover:text-foreground'
               }`}
             >
-              <span>{d.ssid}</span>
+              <span>{d.ssid === 'Name unavailable' ? d.bssid : d.ssid}</span>
               <span className="opacity-70 font-mono text-[10px]">({d.count})</span>
             </button>
           ))}
@@ -268,7 +265,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
           <div className="bg-card rounded-3xl border border-border/60 card-shadow-md p-6 space-y-6">
             <div className="flex items-center justify-between border-b border-border/50 pb-3">
               <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Chronological Attack Escalation Feed
+                Event history
               </span>
               <span className="text-xs text-muted-foreground font-mono">
                 Showing {sorted.length} events
@@ -302,7 +299,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
 
                       {/* Event Card */}
                       <div
-                        onClick={() => setSelectedEvent(isSelected ? null : event)}
+                        onClick={() => { setSelectedEvent(isSelected ? null : event); if (!isSelected) setTimeout(() => document.getElementById('timeline-detail')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0); }}
                         className={`bg-muted/15 border rounded-2xl p-4.5 cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:card-shadow-md ${
                           isSelected
                             ? 'border-primary bg-primary/5 ring-1 ring-primary/30 card-shadow-md'
@@ -332,8 +329,8 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
                         </p>
 
                         <div className="flex items-center gap-4 text-[11px] font-mono text-muted-foreground pt-3 border-t border-border/40 mt-3 flex-wrap">
-                          <div>Target SSID: <strong className="text-foreground">{event.ssid}</strong></div>
-                          <div>Hardware BSSID: <strong className="text-foreground">{event.bssid}</strong></div>
+                          <div>SSID: <strong className="text-foreground">{event.ssid}</strong></div>
+                          <div>Device address: <strong className="text-foreground">{event.bssid}</strong></div>
                         </div>
                       </div>
                     </div>
@@ -350,8 +347,8 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
         <div className="bg-card rounded-3xl border border-border/70 card-shadow-md overflow-hidden space-y-0">
           <div className="p-5 border-b border-border/60 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-foreground">Extended Cryptographic Audit Ledger</h3>
-              <p className="text-xs text-muted-foreground mt-0.5">Chronological packet breakdown with evidence point distributions</p>
+              <h3 className="text-sm font-bold text-foreground">Event ledger</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">Recorded events and their scores</p>
             </div>
             <span className="text-xs font-mono font-bold text-foreground bg-muted px-2.5 py-1 rounded-lg">
               {sorted.length} Entries
@@ -365,8 +362,8 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
                   <th className="py-3 px-4">Time</th>
                   <th className="py-3 px-4">Severity</th>
                   <th className="py-3 px-4">Intrusion Signal / Rule</th>
-                  <th className="py-3 px-4">Target Network (SSID)</th>
-                  <th className="py-3 px-4">Hardware ID (BSSID)</th>
+                  <th className="py-3 px-4">SSID</th>
+                  <th className="py-3 px-4">Device address</th>
                   <th className="py-3 px-4 text-right">Score</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
@@ -404,7 +401,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <button
-                          onClick={(e) => { e.stopPropagation(); setSelectedEvent(ev); }}
+                          onClick={(e) => { e.stopPropagation(); setSelectedEvent(ev); setTimeout(() => document.getElementById('timeline-detail')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0); }}
                           className="text-primary hover:underline font-semibold"
                         >
                           Inspect
@@ -421,7 +418,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
 
       {/* Selected Event Detail Inspector Drawer / Modal */}
       {selectedEvent && (
-        <div className="bg-card rounded-3xl border-2 border-primary/30 card-shadow-lg p-6 animate-slide-in-up space-y-4">
+        <div id="timeline-detail" className="bg-card rounded-3xl border-2 border-primary/30 card-shadow-lg p-6 animate-slide-in-up space-y-4">
           <div className="flex items-start justify-between border-b border-border/60 pb-3">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
@@ -437,6 +434,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
               <h3 className="text-lg font-bold text-foreground mt-1">{selectedEvent.type}</h3>
             </div>
             <button
+              aria-label="Close event details"
               onClick={() => setSelectedEvent(null)}
               className="p-2 rounded-xl hover:bg-muted text-muted-foreground transition-colors"
             >
@@ -447,7 +445,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
           </div>
 
           <div className="bg-muted/30 border border-border/60 rounded-2xl p-4">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-primary mb-1.5">Intrusion Evidence Breakdown</h4>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-primary mb-1.5">Event details</h4>
             <p className="text-sm text-foreground leading-relaxed">{selectedEvent.description}</p>
           </div>
 
@@ -457,7 +455,7 @@ export default function Timeline({ selectedDevice }: { selectedDevice?: string |
               <div className="font-semibold text-foreground text-sm mt-0.5 truncate">{selectedEvent.ssid}</div>
             </div>
             <div className="bg-card border border-border/60 rounded-xl p-3">
-              <div className="text-muted-foreground text-[10px] uppercase font-bold">Transmitter BSSID</div>
+              <div className="text-muted-foreground text-[10px] uppercase font-bold">Device address</div>
               <div className="font-mono font-semibold text-foreground text-sm mt-0.5">{selectedEvent.bssid}</div>
             </div>
             <div className="bg-card border border-border/60 rounded-xl p-3">

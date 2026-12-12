@@ -2,6 +2,13 @@
 
 This procedure measures a local reference area, not a full room or GPS location.
 Node positions are measured by the operator, never inferred from RSSI.
+The dashboard does not draw a radio coverage radius unless it has been surveyed.
+Named access points appear in the live list. A 2D point still requires fresh
+readings from both nodes and channel-specific calibration in the measured
+reference area. Node spacing and reference depth must be measured before
+distances in metres are displayed. A valid map estimate is held for 10 seconds
+before the next position update and expires 20 seconds after the last valid
+estimate; the selected device shows when that estimate was made.
 
 The temporary two-laptop setup is not a calibrated layout. On the final setup,
 measure the separation and orientation of both fixed sensors before collecting

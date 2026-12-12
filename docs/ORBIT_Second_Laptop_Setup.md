@@ -7,7 +7,7 @@ This uses the existing two boards. Laptop A runs the backend, database, API, das
 1. Flash Node A with the `node_a` environment and Node B with the updated `node_b` firmware. In `firmware/platformio.ini`, set `ORBIT_HOME_CHANNEL` to the protected test hotspot's actual 2.4 GHz channel before building Node B. Pass the same value to Laptop A as `--node-b-home-channel`. Node B returns to that channel after each short focus window.
 2. On a Windows Laptop B, extract `ORBIT_NodeB_Windows.zip` and double-click `Start_NodeB.bat`; it uses built-in Windows PowerShell and needs no WSL or Python. Enter Node B's actual COM port and Laptop A's current LAN IPv4 address. On another OS, copy `backend/scripts/node_b_forwarder.py` and install Python 3 with `pyserial==3.5`. Neither forwarder stores or analyzes frames.
 3. On Laptop A, install the backend requirements and dashboard dependencies as described in the main README. Keep the existing authenticated API and database on Laptop A only.
-4. Connect both laptops to the same private hotspot/LAN. Find Laptop A's LAN IPv4 address (`ip -4 addr` on Linux or `ipconfig` on Windows). Confirm the network permits client-to-client TCP connections; some hotspots enable client isolation. Allow inbound TCP port **9001** to Laptop A from Laptop B only. Do not expose this unencrypted raw-frame port to the internet or an untrusted LAN.
+4. Connect both laptops to the same private hotspot/LAN. Find Laptop A's LAN IPv4 address (`ip -4 addr` on Linux or `ipconfig` on Windows). Confirm the network permits client-to-client TCP connections; some hotspots enable client isolation. On Laptop A, allow inbound TCP port **9001** on the Wi-Fi interface (`sudo ufw allow in on wlo1 to any port 9001 proto tcp`, substituting the actual interface name). This follows Node B's changing IP without opening the port on other interfaces. Use a team-controlled hotspot: the raw-frame receiver has no client authentication.
 
 ## Start order
 
@@ -17,7 +17,7 @@ This uses the existing two boards. Laptop A runs the backend, database, API, das
 python -m scripts.run_pipeline --mode hardware --node-a-port /dev/ttyUSB0 --node-b-network-port 9001 --node-b-home-channel 6 --api --duration 0
 ```
 
-Omit `--node-b-port`: that makes the existing `NetworkFrameSource` listen for the forwarder on TCP 9001. On Windows, replace `/dev/ttyUSB0` with the detected `COM` port. Start the dashboard from `dashboard/` with `npm run dev`; open it on Laptop A at `http://localhost:5173`.
+Omit `--node-b-port`: that makes the existing `NetworkFrameSource` listen for the forwarder on TCP 9001. On Windows, replace `/dev/ttyUSB0` with the detected `COM` port. Start the dashboard from `dashboard/` with `npm run dev`; open it on Laptop A at `http://localhost:5173`. If the backend uses a nondefault API port such as 8020, start the dashboard with `ORBIT_API_TARGET=http://127.0.0.1:8020 npm run dev`.
 
 **Windows Laptop B:** plug Node B into USB, confirm its CP210x adapter has a working COM port, then double-click `Start_NodeB.bat` from the extracted ZIP. Enter the actual COM port and Laptop A's current LAN IPv4 address. The forwarder prints `Connected` and a growing frame count.
 

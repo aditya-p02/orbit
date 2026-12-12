@@ -129,7 +129,8 @@ def insert_alert(
 
 def get_all_alerts(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT * FROM alerts ORDER BY timestamp DESC"
+        "SELECT alerts.*, devices.device_type FROM alerts "
+        "LEFT JOIN devices ON devices.mac = alerts.device_mac ORDER BY alerts.timestamp DESC"
     ).fetchall()
     result = []
     for r in rows:
