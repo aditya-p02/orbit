@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import hmac
+import logging
 import os
 import time
 from contextlib import asynccontextmanager
@@ -432,6 +433,10 @@ async def _push_timeline_event(event: dict) -> None:
     await ws_manager.broadcast({"type": "timeline_event", "event": event})
 
 
+SENSOR_IDLE_TIMEOUT_S = 60
+sensor_log = logging.getLogger("orbit.sensor")
+
+
 @app.websocket("/ws/sensor/{node}")
 async def sensor_socket(ws: WebSocket, node: str):
     token = os.environ.get(f"ORBIT_SENSOR_TOKEN_{node}", "")
@@ -443,18 +448,27 @@ async def sensor_socket(ws: WebSocket, node: str):
     source = sources[node]
     await ws.accept()
     if not source.attach(ws, asyncio.get_running_loop()):
-        await ws.close(code=1008)
+        sensor_log.warning("Sensor %s rejected: another connection owns the slot", node)
+        await ws.close(code=1008, reason="Sensor already connected")
         return
+    received = 0
+    sensor_log.warning("Sensor %s connected", node)
     try:
         while True:
-            line = await ws.receive_text()
+            line = await asyncio.wait_for(ws.receive_text(), timeout=SENSOR_IDLE_TIMEOUT_S)
             if not source.receive(line):
-                await ws.close(code=1009)
+                sensor_log.warning("Sensor %s rejected frame: oversized or queue full", node)
+                await ws.close(code=1009, reason="Frame too large or sensor queue full")
                 break
-    except WebSocketDisconnect:
-        pass
+            received += 1
+    except asyncio.TimeoutError:
+        sensor_log.warning("Sensor %s idle for %s seconds; releasing connection", node, SENSOR_IDLE_TIMEOUT_S)
+        await ws.close(code=1001, reason="Sensor idle; reconnect")
+    except WebSocketDisconnect as exc:
+        sensor_log.warning("Sensor %s disconnected: code=%s", node, exc.code)
     finally:
         source.detach(ws)
+        sensor_log.warning("Sensor %s released after %s frames", node, received)
 
 
 # The production dashboard shares the API origin; local development uses Vite.
