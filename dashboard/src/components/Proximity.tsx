@@ -152,7 +152,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
     const freshPoint = dualSignalPosition(device.reading, spacingM);
     const pin = signalPins.current.get(device.id);
     if (freshPoint && (!pin || now - pin.at >= 10000)) signalPins.current.set(device.id, { point: freshPoint, at: now });
-    if (!freshPoint && pin && now - pin.at > 20000) signalPins.current.delete(device.id);
+    if (!freshPoint && pin && now - pin.at > 60000) signalPins.current.delete(device.id);
     const calibrated = hasScale && device.estimate ? { x: device.estimate.x * spacingM, y: device.estimate.y * depthM } : undefined;
     return { device, point: calibrated || signalPins.current.get(device.id)?.point, calibrated: Boolean(calibrated) };
   });
@@ -181,7 +181,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
       <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-2 border-b border-border">
         <div>
           <h2 className="font-semibold">Sensor field</h2>
-          <p className="text-xs text-muted-foreground">Dotted lines connect nodes to estimated positions. Two markers indicate possible mirrored positions.</p>
+          <p className="text-xs text-muted-foreground">Dotted lines connect nodes to estimated positions. Positions can be held for up to 60 seconds. Two markers indicate possible mirrored positions.</p>
         </div>
         <span className="text-xs text-muted-foreground">{positions.filter(item => item.point).length} estimated zones · {devices.length} live APs</span>
       </div>
@@ -224,7 +224,7 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
             return <g key={id}>
               <circle cx={x} cy={y} r="22" fill="none" stroke={live ? '#7C3AED' : '#9CA3AF'} strokeWidth="3" />
               <text x={x} y={y + 6} textAnchor="middle" fill="#4C1D95" fontSize="20" fontWeight="700">{id}</text>
-              <text x={x + (id === 'A' ? -30 : 30)} y={y + (id === 'A' ? 44 : -34)} textAnchor={id === 'A' ? "end" : "start"} fill="#33264A" fontSize="11" fontWeight="700">Node {id} · {live ? 'LIVE' : 'OFFLINE'}</text>
+              <text x={x} y={y + (id === 'A' ? 44 : -34)} textAnchor="middle" fill="#33264A" fontSize="11" fontWeight="700">Node {id} · {live ? 'LIVE' : 'OFFLINE'}</text>
             </g>;
           })}
           {positions.filter(item => item.point).map(({ device, point, calibrated }) => {
@@ -240,6 +240,11 @@ export default function Proximity({ selectedDevice, onSelectDevice }: {
             </g>;
           })}
         </svg>
+        {positions.some(item => !item.point) && <div className="mx-auto mt-3 max-w-[42rem] rounded-xl border border-border bg-card p-3">
+          <p className="text-xs font-semibold text-foreground">Waiting for a two-node position</p>
+          <p className="mt-1 text-xs text-muted-foreground">These devices are detected. Select one to see its available distances.</p>
+          <div className="mt-2 flex flex-wrap gap-2">{positions.filter(item => !item.point).map(({ device }) => <button key={device.id} onClick={() => select(device)} className="rounded-full border border-border px-2.5 py-1 text-xs hover:bg-muted" style={{ color: riskStyle[device.state].color }}>{device.ssid}</button>)}</div>
+        </div>}
         <p className="text-center text-xs text-muted-foreground">Estimated positions require fresh readings from both nodes. Red: flagged · orange: suspicious · yellow: watching · grey: observed</p>
       </div>
       </div>

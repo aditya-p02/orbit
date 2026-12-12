@@ -98,6 +98,12 @@ test('paired positions show dotted node lines without range rings', () => {
   assert.doesNotMatch(svg, /estimated range from Node/);
 });
 
+test('unlocated devices remain selectable while waiting for a position', () => {
+  const html = renderProximity();
+  assert.match(html, /Waiting for a two-node position/);
+  assert.match(html, /These devices are detected/);
+});
+
 test('calibrated points and distances require measured layout', () => {
   const unmeasured = renderProximity({ calibrated: true });
   assert.match(unmeasured, /ORBIT_SECURE/);
